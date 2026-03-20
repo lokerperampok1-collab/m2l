@@ -1,0 +1,10 @@
+{
+  "state": "STOPPED",
+  "account": null,
+  "index": 20,
+  "stats": {
+    "sent": 20,
+    "failed": 0
+  },
+  "updatedAt": 1768633417403
+}

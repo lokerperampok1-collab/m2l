@@ -1,0 +1,8 @@
+<div class="form-card error-card">
+  <h2>Request failed</h2>
+  <p>{{ message }}</p>
+  {% if data.wait_seconds %}
+  <p class="hint">Retry after {{ data.wait_seconds }} seconds.</p>
+  {% endif %}
+  <a href="/login" class="button-link">Back to login</a>
+</div>

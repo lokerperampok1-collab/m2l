@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<main class="shell">
+  <section class="panel">
+    <div class="panel-copy">
+      <p class="eyebrow">Telegram Core</p>
+      <h1>Python-first login portal</h1>
+      <p class="lede">FastAPI, Telethon, HTMX, and a single runtime for OTP and 2FA.</p>
+    </div>
+    <div class="panel-form" id="login-card">
+      {% include "partials/phone_form.html" %}
+    </div>
+  </section>
+</main>
+{% endblock %}

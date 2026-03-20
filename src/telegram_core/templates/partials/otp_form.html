@@ -1,0 +1,25 @@
+<form
+  class="form-card"
+  hx-post="/login/otp"
+  hx-target="#login-card"
+  hx-swap="innerHTML"
+  x-data="{busy:false}"
+  x-on:submit="busy=true"
+>
+  <h2>Verify OTP</h2>
+  <p class="hint">Code sent to <strong>{{ phone }}</strong>.</p>
+  {% if message %}
+  <p class="hint" style="color:#b42318;">{{ message }}</p>
+  {% endif %}
+  {% if attempts_used is defined and max_attempts is defined %}
+  <p class="hint">Percobaan: {{ attempts_used }}/{{ max_attempts }}</p>
+  {% endif %}
+  <input type="hidden" name="phone" value="{{ phone }}" />
+  <input type="hidden" name="phone_code_hash" value="{{ phone_code_hash }}" />
+  <label for="otp_code">OTP code</label>
+  <input id="otp_code" name="otp_code" type="text" placeholder="12345" required />
+  <button type="submit" :disabled="busy">
+    <span x-show="!busy">Verify OTP</span>
+    <span x-show="busy">Verifying...</span>
+  </button>
+</form>

@@ -1,0 +1,16 @@
+<form
+  class="form-card"
+  hx-post="/login/start"
+  hx-target="#login-card"
+  hx-swap="innerHTML"
+  x-data="{busy:false}"
+  x-on:submit="busy=true"
+>
+  <h2>Start Login</h2>
+  <label for="phone">Phone number</label>
+  <input id="phone" name="phone" type="tel" placeholder="+628123456789" required />
+  <button type="submit" :disabled="busy">
+    <span x-show="!busy">Send OTP</span>
+    <span x-show="busy">Sending...</span>
+  </button>
+</form>

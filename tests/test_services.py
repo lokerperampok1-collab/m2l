@@ -1,0 +1,369 @@
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from telegram_core.config import Settings
+from telegram_core.services.add_members import AddMembersService
+from telegram_core.services.account_locks import AccountLockManager
+from telegram_core.services.account_runtime import AccountRuntimeService
+from telegram_core.services.account_store import AccountStore
+from telegram_core.services.broadcasts import BroadcastService
+from telegram_core.services.notifications import NotificationService
+from telegram_core.services.queue_worker import QueueWorker
+from telegram_core.services.session_sync import SessionSyncService
+from telegram_core.services.telegram_auth import AuthError, TelegramAuthService
+
+
+class FakeClient:
+    def __init__(self):
+        self.connected = False
+        self.require_password = False
+        self.invalid_otp = False
+        self.invalid_password = False
+
+    async def connect(self):
+        self.connected = True
+
+    async def send_code_request(self, phone: str):
+        class Result:
+            phone_code_hash = "fake-hash"
+        return Result()
+
+    async def sign_in(self, phone=None, code=None, phone_code_hash=None, password=None):
+        from telethon.errors import PasswordHashInvalidError, PhoneCodeInvalidError, SessionPasswordNeededError
+
+        if password is not None and self.invalid_password:
+            raise PasswordHashInvalidError(request=None)
+        if password is None and self.invalid_otp:
+            raise PhoneCodeInvalidError(request=None)
+        if password is None and self.require_password:
+            raise SessionPasswordNeededError(request=None)
+        return True
+
+    def is_connected(self):
+        return self.connected
+
+    async def disconnect(self):
+        self.connected = False
+
+
+def build_settings(tmp_path: Path) -> Settings:
+    settings = Settings(base_dir=ROOT, tg_api_id=1, tg_api_hash="hash", otp_timeout_seconds=1)
+    settings.data_dir = tmp_path / "data"
+    settings.sessions_dir = settings.data_dir / "sessions"
+    settings.uploads_dir = settings.data_dir / "uploads"
+    settings.runtime_dir = settings.data_dir / "runtime"
+    settings.database_path = settings.data_dir / "app.db"
+    for path in (settings.data_dir, settings.sessions_dir, settings.uploads_dir, settings.runtime_dir):
+        path.mkdir(parents=True, exist_ok=True)
+    return settings
+
+
+@pytest.mark.asyncio
+async def test_login_timeout_cleanup(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = NotificationService(settings)
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    assert "+6281" in service.global_clients
+    await asyncio.sleep(1.1)
+    assert "+6281" not in service.global_clients
+
+
+@pytest.mark.asyncio
+async def test_invalid_otp_handling(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = NotificationService(settings)
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications)
+    fake_client = FakeClient()
+    fake_client.invalid_otp = True
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    with pytest.raises(AuthError) as exc:
+        await service.verify_otp("+6281", "00000", "fake-hash")
+    assert exc.value.data["error_code"] == "PHONE_CODE_INVALID"
+    assert exc.value.data["attempts_used"] == 1
+    assert exc.value.data["attempts_left"] == 4
+    assert "+6281" in service.global_clients
+
+
+@pytest.mark.asyncio
+async def test_otp_succeeds_before_limit_after_multiple_failures(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = NotificationService(settings)
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    fake_client.invalid_otp = True
+    for expected_used in range(1, 5):
+        with pytest.raises(AuthError) as exc:
+            await service.verify_otp("+6281", "00000", "fake-hash")
+        assert exc.value.data["error_code"] == "PHONE_CODE_INVALID"
+        assert exc.value.data["attempts_used"] == expected_used
+        assert exc.value.data["attempts_left"] == 5 - expected_used
+    fake_client.invalid_otp = False
+    result = await service.verify_otp("+6281", "12345", "fake-hash")
+    assert result["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_otp_fifth_failure_forgets_client(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = NotificationService(settings)
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications)
+    fake_client = FakeClient()
+    fake_client.invalid_otp = True
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    for _ in range(4):
+        with pytest.raises(AuthError):
+            await service.verify_otp("+6281", "00000", "fake-hash")
+    with pytest.raises(AuthError) as exc:
+        await service.verify_otp("+6281", "00000", "fake-hash")
+    assert exc.value.data["error_code"] == "OTP_ATTEMPTS_EXCEEDED"
+    assert exc.value.data["attempts_used"] == 5
+    assert exc.value.data["attempts_left"] == 0
+    assert "+6281" not in service.global_clients
+
+
+@pytest.mark.asyncio
+async def test_start_login_resets_otp_fail_counter(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = NotificationService(settings)
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    service.global_clients["+6281"].failed_otp_attempts = 3
+    await service.start_login("+6281")
+    assert service.global_clients["+6281"].failed_otp_attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_queue_worker_retries_failed_jobs(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FailingBroadcasts(BroadcastService):
+        def __init__(self):
+            super().__init__(store, runtime_service=None, locks=locks, settings=settings)
+
+        async def process_job(self, payload):
+            raise RuntimeError("boom")
+
+    class NoopAddMembers(AddMembersService):
+        def __init__(self):
+            pass
+
+        async def process_job(self, payload):
+            return None
+
+    worker = QueueWorker(store, FailingBroadcasts(), NoopAddMembers(), poll_seconds=0)
+    await store.enqueue_job("broadcast", {"id": 1})
+    task = asyncio.create_task(worker._run())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_delete_account_removes_session_and_record(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    await runtime.delete_account("+6281")
+    await asyncio.sleep(0.05)
+
+    assert not session_path.exists()
+    assert await store.get_account("+6281") is None
+
+
+@pytest.mark.asyncio
+async def test_list_expired_accounts_filters_inaccessible_sessions(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    good_session = settings.sessions_dir / "good.session"
+    bad_session = settings.sessions_dir / "bad.session"
+    good_session.write_text("session")
+    bad_session.write_text("session")
+    await store.upsert_account("+111", str(good_session), "active", False)
+    await store.upsert_account("+222", str(bad_session), "active", False)
+
+    runtime = AccountRuntimeService(settings, store)
+
+    class GoodClient:
+        async def is_user_authorized(self):
+            return True
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        if phone == "+111":
+            return GoodClient()
+        raise RuntimeError("session expired")
+
+    runtime.get_client = fake_get_client
+    expired = await runtime.list_expired_accounts()
+
+    assert [account["phone"] for account in expired] == ["+222"]
+
+
+@pytest.mark.asyncio
+async def test_account_lock_manager_blocks_parallel_access():
+    locks = AccountLockManager()
+    assert await locks.acquire("+6281", {"job": 1}) is True
+    assert await locks.acquire("+6281", {"job": 2}) is False
+    await locks.release("+6281")
+    assert await locks.acquire("+6281", {"job": 3}) is True
+
+
+@pytest.mark.asyncio
+async def test_broadcast_process_updates_summary(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        async def get_broadcast_targets(self, phone: str, mode: str = "mutual"):
+            return [{"id": 1}, {"id": 2}]
+
+        async def send_broadcast(self, phone: str, target: dict, payload: dict):
+            if target["id"] == 2:
+                raise RuntimeError("USER_PRIVACY_RESTRICTED")
+
+    service = BroadcastService(store, FakeRuntime(), locks, settings)
+    job_id = await service.create_job({"phone": "+6281", "type": "text", "text": "hello", "target_mode": "mutual"})
+
+    await service.process_job({"broadcast_job_id": job_id})
+
+    job = await store.get_broadcast_job(job_id)
+    assert job["status"] == "done"
+    assert job["result_summary"]["sent"] == 1
+    assert job["result_summary"]["skipped"] == 1
+    assert job["result_summary"]["total"] == 2
+    assert job["result_summary"]["current"] == 2
+    assert job["result_summary"]["state"] == "DONE"
+
+
+@pytest.mark.asyncio
+async def test_bulk_job_rejects_second_active_bulk_job(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        async def get_bulk_targets(self, phone: str, limit=None):
+            return []
+
+    service = BroadcastService(store, FakeRuntime(), locks, settings)
+    await service.create_bulk_job({"phones": ["+1"], "payload": {"type": "text", "text": "x"}})
+    with pytest.raises(RuntimeError):
+        await service.create_bulk_job({"phones": ["+2"], "payload": {"type": "text", "text": "y"}})
+
+
+@pytest.mark.asyncio
+async def test_bulk_job_processes_accounts_sequentially(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+    order: list[str] = []
+
+    class FakeRuntime:
+        async def get_bulk_targets(self, phone: str, limit=None):
+            return [{"id": 1}]
+
+        async def send_broadcast(self, phone: str, target: dict, payload: dict):
+            order.append(f"send:{phone}")
+
+        async def disconnect(self, phone: str):
+            order.append(f"disconnect:{phone}")
+
+    service = BroadcastService(store, FakeRuntime(), locks, settings)
+    job_id = await service.create_bulk_job(
+        {"phones": ["+1", "+2"], "payload": {"type": "text", "text": "hello"}, "delay_ms": 0}
+    )
+    await service.process_bulk_job({"bulk_job_id": job_id})
+    assert order == ["send:+1", "disconnect:+1", "send:+2", "disconnect:+2"]
+
+
+@pytest.mark.asyncio
+async def test_add_members_job_updates_summary(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        async def add_member_to_group(self, phone: str, group: str, user_id: int):
+            if user_id == 2:
+                raise RuntimeError("USER_PRIVACY_RESTRICTED")
+
+        async def reconnect(self, phone: str):
+            return None
+
+    service = AddMembersService(store, FakeRuntime(), locks)
+    job_id = await service.create_job({"phone": "+1", "group": "@group", "users": [1, 2, 3]})
+    await service.process_job({"add_member_job_id": job_id})
+    job = await store.get_add_member_job(job_id)
+    assert job["status"] == "done"
+    assert job["result_summary"]["success"] == 2
+    assert job["result_summary"]["skipped"] == 1
+
+
+@pytest.mark.asyncio
+async def test_store_lists_recent_jobs(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+
+    broadcast_id = await store.create_broadcast_job({"phone": "+1", "type": "text", "text": "hello", "target_mode": "mutual"})
+    bulk_id = await store.create_bulk_job({"phones": ["+1"], "payload": {"type": "text", "text": "x"}})
+    add_id = await store.create_add_member_job({"phone": "+1", "group": "@group", "users": [1, 2]})
+
+    broadcast_jobs = await store.list_recent_broadcast_jobs()
+    bulk_jobs = await store.list_recent_bulk_jobs()
+    add_jobs = await store.list_recent_add_member_jobs()
+
+    assert broadcast_jobs[0]["id"] == broadcast_id
+    assert bulk_jobs[0]["id"] == bulk_id
+    assert add_jobs[0]["id"] == add_id
+    assert (await store.get_latest_add_member_job("+1"))["id"] == add_id
