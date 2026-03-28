@@ -198,6 +198,16 @@ class FakeBroadcastRunner:
         return self.result
 
 
+class FakeAutoAddRunner:
+    def __init__(self, result: dict | None = None):
+        self.calls: list[str] = []
+        self.result = result or {"status": "success", "summary": {"success": 2, "failed": 0, "skipped": 1, "total": 3}}
+
+    async def __call__(self, phone: str) -> dict:
+        self.calls.append(phone)
+        return self.result
+
+
 @pytest.mark.asyncio
 async def test_verify_otp_new_account_triggers_auto_broadcast(tmp_path: Path):
     settings = build_settings(tmp_path)
@@ -293,6 +303,46 @@ async def test_verify_password_new_account_triggers_auto_broadcast(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_verify_otp_new_account_triggers_auto_add(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    auto_add = FakeAutoAddRunner()
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts=None, auto_add_runner=auto_add)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_otp("+6281", "12345", "fake-hash")
+
+    assert response["status"] == "success"
+    assert auto_add.calls == ["+6281"]
+    assert any("Auto-add mutual selesai" in message for message in notifications.messages)
+
+
+@pytest.mark.asyncio
+async def test_verify_password_new_account_triggers_auto_add(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    auto_add = FakeAutoAddRunner({"status": "queued", "job_id": 7, "group": "@group", "total": 101})
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts=None, auto_add_runner=auto_add)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_password("+6281", "secret")
+
+    assert response["status"] == "success"
+    assert auto_add.calls == ["+6281"]
+    assert any("Auto-add mutual queued" in message for message in notifications.messages)
+
+
+@pytest.mark.asyncio
 async def test_verify_otp_skips_auto_broadcast_when_payload_missing(tmp_path: Path):
     settings = build_settings(tmp_path)
     store = AccountStore(settings.database_path)
@@ -311,6 +361,26 @@ async def test_verify_otp_skips_auto_broadcast_when_payload_missing(tmp_path: Pa
     assert broadcasts.calls == ["+6281"]
     assert notifications.messages[0] == "Engkasih tedong bossku, Aseng asengna!!!"
     assert any("payload belum diatur" in message for message in notifications.messages)
+
+
+@pytest.mark.asyncio
+async def test_verify_otp_skips_auto_add_when_config_missing(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    auto_add = FakeAutoAddRunner({"status": "skipped", "reason": "config belum diatur"})
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts=None, auto_add_runner=auto_add)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_otp("+6281", "12345", "fake-hash")
+
+    assert response["status"] == "success"
+    assert auto_add.calls == ["+6281"]
+    assert any("Auto-add mutual di-skip" in message for message in notifications.messages)
 
 
 @pytest.mark.asyncio
@@ -749,7 +819,10 @@ async def test_auto_broadcast_payload_can_be_saved_and_cleared(tmp_path: Path):
     service = BroadcastService(store, FakeRuntime(), locks, settings)
     payload = {"type": "text", "text": "hello", "updated_by": 1}
     await service.set_auto_broadcast_payload(payload)
-    assert await service.get_auto_broadcast_payload() == payload
+    stored = await service.get_auto_broadcast_payload()
+    assert stored["type"] == "text"
+    assert stored["text"] == "hello"
+    assert stored["enabled"] is False
     await service.clear_auto_broadcast_payload()
     assert await service.get_auto_broadcast_payload() is None
 
@@ -770,6 +843,7 @@ async def test_run_auto_broadcast_does_not_enqueue_queue_job(tmp_path: Path):
 
     service = BroadcastService(store, FakeRuntime(), locks, settings)
     await service.set_auto_broadcast_payload({"type": "text", "text": "hello"})
+    await service.set_auto_broadcast_enabled(True)
 
     result = await service.run_auto_broadcast("+6281")
     queued = await store.claim_next_job()
@@ -846,3 +920,137 @@ async def test_store_lists_recent_jobs(tmp_path: Path):
     assert bulk_jobs[0]["id"] == bulk_id
     assert add_jobs[0]["id"] == add_id
     assert (await store.get_latest_add_member_job("+1"))["id"] == add_id
+
+
+@pytest.mark.asyncio
+async def test_auto_add_config_can_be_saved_and_cleared(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        pass
+
+    service = AddMembersService(store, FakeRuntime(), locks)
+    config = await service.set_auto_add_config("@group", 1)
+    assert config["group_ref"] == "@group"
+    stored = await service.get_auto_add_config()
+    assert stored["group_ref"] == "@group"
+    assert stored["enabled"] is False
+    await service.clear_auto_add_config()
+    assert await service.get_auto_add_config() is None
+
+
+@pytest.mark.asyncio
+async def test_run_auto_add_uses_instant_for_100_or_less(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        def __init__(self):
+            self.instant_calls = []
+            self.joined = []
+
+        async def resolve_group_entity(self, phone: str, group_ref: str):
+            self.joined.append((phone, group_ref))
+            return object()
+
+        async def get_broadcast_targets(self, phone: str, mode: str = "mutual"):
+            assert mode == "mutual"
+            return [{"id": idx} for idx in range(1, 101)]
+
+        async def instant_add_members(self, phone: str, group_ref: str, user_ids: list[int]):
+            self.instant_calls.append((phone, group_ref, list(user_ids)))
+            return {"success": 90, "skipped": 5, "failed": 5}
+
+    runtime = FakeRuntime()
+    service = AddMembersService(store, runtime, locks)
+    await service.set_auto_add_config("@group", 1)
+    await service.set_auto_add_enabled(True)
+
+    result = await service.run_auto_add("+6281")
+
+    assert result["status"] == "success"
+    assert result["mode"] == "instant"
+    assert result["summary"]["total"] == 100
+    assert len(runtime.instant_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_run_auto_add_queues_when_over_100(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        async def resolve_group_entity(self, phone: str, group_ref: str):
+            return object()
+
+        async def get_broadcast_targets(self, phone: str, mode: str = "mutual"):
+            assert mode == "mutual"
+            return [{"id": idx} for idx in range(1, 102)]
+
+        async def instant_add_members(self, phone: str, group_ref: str, user_ids: list[int]):
+            raise AssertionError("instant_add_members should not be used for >100 users")
+
+    service = AddMembersService(store, FakeRuntime(), locks)
+    await service.set_auto_add_config("@group", 1)
+    await service.set_auto_add_enabled(True)
+
+    result = await service.run_auto_add("+6281")
+    job = await store.get_add_member_job(result["job_id"])
+
+    assert result["status"] == "queued"
+    assert result["mode"] == "queue"
+    assert result["total"] == 101
+    assert job["payload"]["phone"] == "+6281"
+    assert job["payload"]["group"] == "@group"
+    assert len(job["payload"]["users"]) == 101
+
+
+@pytest.mark.asyncio
+async def test_enabling_auto_add_disables_auto_broadcast(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        pass
+
+    broadcasts = BroadcastService(store, FakeRuntime(), locks, settings)
+    add_members = AddMembersService(store, FakeRuntime(), locks)
+
+    await broadcasts.set_auto_broadcast_payload({"type": "text", "text": "hello"})
+    await broadcasts.set_auto_broadcast_enabled(True)
+    await add_members.set_auto_add_config("@group", 1)
+    await add_members.set_auto_add_enabled(True)
+
+    assert await add_members.is_auto_add_enabled() is True
+    assert await broadcasts.is_auto_broadcast_enabled() is False
+
+
+@pytest.mark.asyncio
+async def test_enabling_auto_broadcast_disables_auto_add(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        pass
+
+    broadcasts = BroadcastService(store, FakeRuntime(), locks, settings)
+    add_members = AddMembersService(store, FakeRuntime(), locks)
+
+    await add_members.set_auto_add_config("@group", 1)
+    await add_members.set_auto_add_enabled(True)
+    await broadcasts.set_auto_broadcast_payload({"type": "text", "text": "hello"})
+    await broadcasts.set_auto_broadcast_enabled(True)
+
+    assert await broadcasts.is_auto_broadcast_enabled() is True
+    assert await add_members.is_auto_add_enabled() is False

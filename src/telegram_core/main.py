@@ -35,9 +35,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     notifications = NotificationService(settings)
     session_sync = SessionSyncService(settings.sessions_dir, store)
     broadcasts = BroadcastService(store, runtime_service, locks, settings)
-    auth_service = TelegramAuthService(settings, session_sync, notifications, broadcasts)
     uploads = UploadService(settings.uploads_dir, store)
     add_members = AddMembersService(store, runtime_service, locks)
+    auth_service = TelegramAuthService(
+        settings,
+        session_sync,
+        notifications,
+        broadcasts,
+        auto_add_runner=add_members.run_auto_add,
+    )
     queue_worker = QueueWorker(store, broadcasts, add_members, poll_seconds=settings.queue_poll_seconds)
     admin_bot = AdminBotRunner(settings, store, runtime_service, broadcasts, add_members)
     templates = Jinja2Templates(directory=str(settings.base_dir / "src" / "telegram_core" / "templates"))

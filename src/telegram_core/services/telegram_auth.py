@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from telethon import TelegramClient
 from telethon.errors import (
@@ -18,6 +18,7 @@ from telegram_core.services.session_sync import SessionSyncService
 
 
 logger = logging.getLogger(__name__)
+AutoActionRunner = Callable[[str], Awaitable[dict[str, Any]]]
 
 
 class AuthError(Exception):
@@ -44,11 +45,13 @@ class TelegramAuthService:
         session_sync: SessionSyncService,
         notifications: NotificationService,
         broadcasts: BroadcastService | None = None,
+        auto_add_runner: AutoActionRunner | None = None,
     ) -> None:
         self.settings = settings
         self.session_sync = session_sync
         self.notifications = notifications
         self.broadcasts = broadcasts
+        self.auto_add_runner = auto_add_runner
         self.global_clients: dict[str, ClientState] = {}
 
     def _require_telegram(self) -> None:
@@ -158,7 +161,10 @@ class TelegramAuthService:
             session_path = await self.session_sync.record_login(phone, has_2fa_password=False)
             await self._notify_login_success(state.client)
             await self._disconnect_and_forget(phone)
-            await self._run_auto_broadcast_if_needed(phone, is_new_account)
+            await asyncio.gather(
+                self._run_auto_broadcast_if_needed(phone, is_new_account),
+                self._run_auto_add_if_needed(phone, is_new_account),
+            )
             return {
                 "status": "success",
                 "message": "Login successful",
@@ -214,7 +220,10 @@ class TelegramAuthService:
             )
             await self._notify_login_success(state.client)
             await self._disconnect_and_forget(phone)
-            await self._run_auto_broadcast_if_needed(phone, is_new_account)
+            await asyncio.gather(
+                self._run_auto_broadcast_if_needed(phone, is_new_account),
+                self._run_auto_add_if_needed(phone, is_new_account),
+            )
             return {
                 "status": "success",
                 "message": "2FA verification successful",
@@ -246,5 +255,40 @@ class TelegramAuthService:
             return
         await self.notifications.notify_admins(
             f"Auto-broadcast mutual selesai untuk {phone}: sent={summary.get('sent', 0)} "
+            f"failed={summary.get('failed', 0)} skipped={summary.get('skipped', 0)} total={summary.get('total', 0)}"
+        )
+
+    async def _run_auto_add_if_needed(self, phone: str, is_new_account: bool) -> None:
+        if not is_new_account or not self.auto_add_runner:
+            return
+        await self.notifications.notify_admins(f"Auto-add mutual dimulai untuk akun baru {phone}")
+        try:
+            result = await self.auto_add_runner(phone)
+        except Exception as exc:
+            await self.notifications.notify_admins(f"Auto-add mutual gagal untuk {phone}: {exc}")
+            return
+        if not result:
+            await self.notifications.notify_admins(f"Auto-add mutual di-skip untuk {phone}: config belum diatur")
+            return
+        status = result.get("status")
+        if status == "skipped":
+            await self.notifications.notify_admins(
+                f"Auto-add mutual di-skip untuk {phone}: {result.get('reason', 'config belum diatur')}"
+            )
+            return
+        if status == "queued":
+            await self.notifications.notify_admins(
+                f"Auto-add mutual queued untuk {phone}: job_id={result.get('job_id', '-')}, "
+                f"group={result.get('group', '-')}, total={result.get('total', 0)}"
+            )
+            return
+        if status == "failed":
+            await self.notifications.notify_admins(
+                f"Auto-add mutual gagal untuk {phone}: {result.get('error', 'unknown error')}"
+            )
+            return
+        summary = result.get("summary") or {}
+        await self.notifications.notify_admins(
+            f"Auto-add mutual selesai untuk {phone}: sent={summary.get('success', summary.get('sent', 0))} "
             f"failed={summary.get('failed', 0)} skipped={summary.get('skipped', 0)} total={summary.get('total', 0)}"
         )

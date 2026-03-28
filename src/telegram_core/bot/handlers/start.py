@@ -193,33 +193,62 @@ def jobs_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def auto_broadcast_keyboard(has_payload: bool) -> InlineKeyboardMarkup:
+def auto_broadcast_keyboard(has_payload: bool, enabled: bool) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton(text="Set Teks", callback_data="ab:set_text")],
         [InlineKeyboardButton(text="Set Foto + Caption", callback_data="ab:set_photo")],
         [InlineKeyboardButton(text="Preview", callback_data="ab:preview")],
     ]
     if has_payload:
+        rows.append([InlineKeyboardButton(text="Disable" if enabled else "Enable", callback_data="ab:toggle")])
         rows.append([InlineKeyboardButton(text="Clear", callback_data="ab:clear")])
     rows.append([InlineKeyboardButton(text="Back", callback_data="ab:close")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def auto_add_keyboard(has_config: bool, enabled: bool) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text="Set Group", callback_data="aa:set_group")],
+        [InlineKeyboardButton(text="Preview", callback_data="aa:preview")],
+    ]
+    if has_config:
+        rows.append([InlineKeyboardButton(text="Disable" if enabled else "Enable", callback_data="aa:toggle")])
+        rows.append([InlineKeyboardButton(text="Clear", callback_data="aa:clear")])
+    rows.append([InlineKeyboardButton(text="Back", callback_data="aa:close")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def render_auto_broadcast_payload(payload: dict | None) -> str:
     if not payload:
         return "Auto Broadcast\nStatus: belum diatur"
+    enabled = bool(payload.get("enabled", False))
     if payload.get("type") == "photo":
         return (
             "Auto Broadcast\n"
+            f"Status: {'enabled' if enabled else 'disabled'}\n"
             "Type: photo\n"
             f"Caption: {payload.get('caption', '')}\n"
             f"Updated by: {payload.get('updated_by', '-')}"
         )
     return (
         "Auto Broadcast\n"
+        f"Status: {'enabled' if enabled else 'disabled'}\n"
         "Type: text\n"
         f"Text: {payload.get('text', '')}\n"
         f"Updated by: {payload.get('updated_by', '-')}"
+    )
+
+
+def render_auto_add_config(config: dict | None) -> str:
+    if not config:
+        return "Auto Add To Group\nStatus: belum diatur"
+    enabled = bool(config.get("enabled", False))
+    return (
+        "Auto Add To Group\n"
+        f"Status: {'enabled' if enabled else 'disabled'}\n"
+        f"Group: {config.get('group_ref', '-')}\n"
+        f"Updated by: {config.get('updated_by', '-')}\n"
+        f"Updated at: {config.get('updated_at', '-')}"
     )
 
 
@@ -378,12 +407,34 @@ def parse_account_range(raw: str, accounts: list[dict]) -> list[str]:
     return phones[start - 1:end]
 
 
+async def show_accounts_list(
+    message: Message,
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+    view: str = "all",
+) -> None:
+    admin_state.set_step(message.from_user.id, None, accounts_page=0, accounts_view=view)
+    accounts = await load_accounts_for_view(runtime_service, view)
+    if not accounts:
+        await message.answer("No accounts available.")
+        return
+    await message.answer(
+        render_accounts_title(accounts, 0, view),
+        reply_markup=build_accounts_keyboard(accounts, 0, view),
+    )
+
+
 @router.message(Command("start"))
-async def handle_start(message: Message, admin_ids: set[int]) -> None:
+async def handle_start(
+    message: Message,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
     if not is_admin(message.from_user.id, admin_ids):
         await message.answer("Unauthorized.")
         return
-    await message.answer("Telegram Core admin bot is running.\nUse /accounts to inspect accounts.")
+    await show_accounts_list(message, runtime_service, admin_state, "all")
 
 
 @router.message(Command("jobs"))
@@ -409,9 +460,29 @@ async def handle_auto_broadcast_menu(
         return
     admin_state.set_step(message.from_user.id, None)
     payload = await broadcasts.get_auto_broadcast_payload()
+    enabled = await broadcasts.is_auto_broadcast_enabled()
     await message.answer(
         render_auto_broadcast_payload(payload),
-        reply_markup=auto_broadcast_keyboard(bool(payload)),
+        reply_markup=auto_broadcast_keyboard(bool(payload), enabled),
+    )
+
+
+@router.message(Command("autoadd"))
+async def handle_auto_add_menu(
+    message: Message,
+    admin_ids: set[int],
+    add_members: AddMembersService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(message.from_user.id, admin_ids):
+        await message.answer("Unauthorized.")
+        return
+    admin_state.set_step(message.from_user.id, None)
+    config = await add_members.get_auto_add_config()
+    enabled = await add_members.is_auto_add_enabled()
+    await message.answer(
+        render_auto_add_config(config),
+        reply_markup=auto_add_keyboard(bool(config), enabled),
     )
 
 
@@ -425,15 +496,7 @@ async def handle_accounts(
     if not is_admin(message.from_user.id, admin_ids):
         await message.answer("Unauthorized.")
         return
-    admin_state.set_step(message.from_user.id, None, accounts_page=0, accounts_view="all")
-    accounts = await load_accounts_for_view(runtime_service, "all")
-    if not accounts:
-        await message.answer("No accounts available.")
-        return
-    await message.answer(
-        render_accounts_title(accounts, 0, "all"),
-        reply_markup=build_accounts_keyboard(accounts, 0, "all"),
-    )
+    await show_accounts_list(message, runtime_service, admin_state, "all")
 
 
 @router.callback_query(F.data.startswith("accounts:"))
@@ -906,6 +969,7 @@ async def handle_auto_broadcast_callbacks(
         return
     action = callback.data.split(":", 1)[1]
     payload = await broadcasts.get_auto_broadcast_payload()
+    enabled = await broadcasts.is_auto_broadcast_enabled()
     if action == "set_text":
         admin_state.set_step(callback.from_user.id, "WAIT_AUTO_BROADCAST_TEXT")
         await safe_edit_text(
@@ -935,9 +999,22 @@ async def handle_auto_broadcast_callbacks(
         await safe_edit_text(
             callback.message,
             render_auto_broadcast_payload(payload),
-            reply_markup=auto_broadcast_keyboard(bool(payload)),
+            reply_markup=auto_broadcast_keyboard(bool(payload), enabled),
         )
         await callback.answer()
+        return
+    if action == "toggle":
+        if not payload:
+            await callback.answer("Payload belum diatur", show_alert=True)
+            return
+        payload = await broadcasts.set_auto_broadcast_enabled(not enabled)
+        enabled = await broadcasts.is_auto_broadcast_enabled()
+        await safe_edit_text(
+            callback.message,
+            render_auto_broadcast_payload(payload),
+            reply_markup=auto_broadcast_keyboard(True, enabled),
+        )
+        await callback.answer("Enabled" if enabled else "Disabled")
         return
     if action == "clear":
         await broadcasts.clear_auto_broadcast_payload()
@@ -945,7 +1022,7 @@ async def handle_auto_broadcast_callbacks(
         await safe_edit_text(
             callback.message,
             render_auto_broadcast_payload(None),
-            reply_markup=auto_broadcast_keyboard(False),
+            reply_markup=auto_broadcast_keyboard(False, False),
         )
         await callback.answer("Cleared")
         return
@@ -954,7 +1031,70 @@ async def handle_auto_broadcast_callbacks(
         await safe_edit_text(
             callback.message,
             render_auto_broadcast_payload(payload),
-            reply_markup=auto_broadcast_keyboard(bool(payload)),
+            reply_markup=auto_broadcast_keyboard(bool(payload), enabled),
+        )
+        await callback.answer("Closed")
+
+
+@router.callback_query(F.data.startswith("aa:"))
+async def handle_auto_add_callbacks(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    add_members: AddMembersService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(callback.from_user.id, admin_ids):
+        await callback.answer("Unauthorized", show_alert=True)
+        return
+    action = callback.data.split(":", 1)[1]
+    config = await add_members.get_auto_add_config()
+    enabled = await add_members.is_auto_add_enabled()
+    if action == "set_group":
+        admin_state.set_step(callback.from_user.id, "WAIT_AUTO_ADD_GROUP")
+        await safe_edit_text(
+            callback.message,
+            "Kirim link atau username grup untuk auto-add mutual.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Cancel", callback_data="aa:close")]]),
+        )
+        await callback.answer()
+        return
+    if action == "preview":
+        await safe_edit_text(
+            callback.message,
+            render_auto_add_config(config),
+            reply_markup=auto_add_keyboard(bool(config), enabled),
+        )
+        await callback.answer()
+        return
+    if action == "toggle":
+        if not config:
+            await callback.answer("Group belum diatur", show_alert=True)
+            return
+        config = await add_members.set_auto_add_enabled(not enabled)
+        enabled = await add_members.is_auto_add_enabled()
+        await safe_edit_text(
+            callback.message,
+            render_auto_add_config(config),
+            reply_markup=auto_add_keyboard(True, enabled),
+        )
+        await callback.answer("Enabled" if enabled else "Disabled")
+        return
+    if action == "clear":
+        await add_members.clear_auto_add_config()
+        admin_state.clear(callback.from_user.id)
+        await safe_edit_text(
+            callback.message,
+            render_auto_add_config(None),
+            reply_markup=auto_add_keyboard(False, False),
+        )
+        await callback.answer("Cleared")
+        return
+    if action == "close":
+        admin_state.clear(callback.from_user.id)
+        await safe_edit_text(
+            callback.message,
+            render_auto_add_config(config),
+            reply_markup=auto_add_keyboard(bool(config), enabled),
         )
         await callback.answer("Closed")
 
@@ -1189,6 +1329,7 @@ async def handle_admin_messages(
     admin_state: AdminStateStore,
     runtime_service: AccountRuntimeService,
     broadcasts: BroadcastService,
+    add_members: AddMembersService,
 ) -> None:
     if not message.from_user or not is_admin(message.from_user.id, admin_ids):
         return
@@ -1200,9 +1341,10 @@ async def handle_admin_messages(
         payload = {"type": "text", "text": message.text, "updated_by": message.from_user.id}
         await broadcasts.set_auto_broadcast_payload(payload)
         admin_state.clear(message.from_user.id)
+        enabled = await broadcasts.is_auto_broadcast_enabled()
         await message.answer(
             render_auto_broadcast_payload(payload),
-            reply_markup=auto_broadcast_keyboard(True),
+            reply_markup=auto_broadcast_keyboard(True, enabled),
         )
         return
     if state.step == "WAIT_AUTO_BROADCAST_PHOTO":
@@ -1220,9 +1362,23 @@ async def handle_admin_messages(
             payload["file_url"] = f"https://api.telegram.org/file/bot{message.bot.token}/{file.file_path}"
         await broadcasts.set_auto_broadcast_payload(payload)
         admin_state.clear(message.from_user.id)
+        enabled = await broadcasts.is_auto_broadcast_enabled()
         await message.answer(
             render_auto_broadcast_payload(payload),
-            reply_markup=auto_broadcast_keyboard(True),
+            reply_markup=auto_broadcast_keyboard(True, enabled),
+        )
+        return
+    if state.step == "WAIT_AUTO_ADD_GROUP":
+        group_ref = (message.text or "").strip()
+        if not group_ref:
+            await message.answer("Kirim link atau username grup.")
+            return
+        config = await add_members.set_auto_add_config(group_ref, message.from_user.id)
+        admin_state.clear(message.from_user.id)
+        enabled = await add_members.is_auto_add_enabled()
+        await message.answer(
+            render_auto_add_config(config),
+            reply_markup=auto_add_keyboard(True, enabled),
         )
         return
     if state.step == "WAIT_BROADCAST_MESSAGE":

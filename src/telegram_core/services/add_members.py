@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 from telethon.errors import FloodWaitError
@@ -15,6 +16,9 @@ FLOOD_WAIT_PATTERN = re.compile(r"wait of (\d+)", re.IGNORECASE)
 
 
 class AddMembersService:
+    AUTO_ADD_KEY = "auto_add_group"
+    AUTO_BROADCAST_KEY = "auto_broadcast_payload"
+
     def __init__(self, store: AccountStore, runtime_service: AccountRuntimeService, locks: AccountLockManager) -> None:
         self.store = store
         self.runtime_service = runtime_service
@@ -22,6 +26,87 @@ class AddMembersService:
 
     async def create_job(self, payload: dict[str, Any]) -> int:
         return await self.store.create_add_member_job(payload)
+
+    async def get_auto_add_config(self) -> dict[str, Any] | None:
+        return await self.store.get_app_setting(self.AUTO_ADD_KEY)
+
+    async def set_auto_add_config(self, group_ref: str, updated_by: int) -> dict[str, Any]:
+        existing = await self.get_auto_add_config() or {}
+        config = {
+            "group_ref": group_ref,
+            "updated_by": updated_by,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "enabled": bool(existing.get("enabled", False)),
+        }
+        await self.store.save_app_setting(self.AUTO_ADD_KEY, config)
+        return config
+
+    async def clear_auto_add_config(self) -> None:
+        await self.store.delete_app_setting(self.AUTO_ADD_KEY)
+
+    async def is_auto_add_enabled(self) -> bool:
+        config = await self.get_auto_add_config()
+        if not config:
+            return False
+        if "enabled" in config:
+            return bool(config["enabled"])
+        other = await self.store.get_app_setting(self.AUTO_BROADCAST_KEY)
+        if not other:
+            return True
+        if "enabled" in other:
+            return not bool(other["enabled"])
+        return False
+
+    async def set_auto_add_enabled(self, enabled: bool) -> dict[str, Any] | None:
+        config = await self.get_auto_add_config()
+        if not config:
+            return None
+        config = dict(config)
+        config["enabled"] = bool(enabled)
+        await self.store.save_app_setting(self.AUTO_ADD_KEY, config)
+        if enabled:
+            other = await self.store.get_app_setting(self.AUTO_BROADCAST_KEY)
+            if other:
+                other = dict(other)
+                other["enabled"] = False
+                await self.store.save_app_setting(self.AUTO_BROADCAST_KEY, other)
+        return config
+
+    async def run_auto_add(self, phone: str) -> dict[str, Any]:
+        config = await self.get_auto_add_config()
+        if not config or not config.get("group_ref"):
+            return {"status": "skipped", "reason": "config belum diatur"}
+        if not await self.is_auto_add_enabled():
+            return {"status": "skipped", "reason": "fitur nonaktif"}
+
+        group_ref = str(config["group_ref"]).strip()
+        await self.runtime_service.resolve_group_entity(phone, group_ref)
+        targets = await self.runtime_service.get_broadcast_targets(phone, "mutual")
+        user_ids = [target["id"] for target in targets]
+        total = len(user_ids)
+
+        if total <= 100:
+            result = await self.runtime_service.instant_add_members(phone, group_ref, user_ids)
+            return {
+                "status": "success",
+                "mode": "instant",
+                "group": group_ref,
+                "summary": {
+                    "total": total,
+                    "success": result["success"],
+                    "skipped": result["skipped"],
+                    "failed": result["failed"],
+                },
+            }
+
+        job_id = await self.create_job({"phone": phone, "group": group_ref, "users": user_ids})
+        return {
+            "status": "queued",
+            "mode": "queue",
+            "group": group_ref,
+            "job_id": job_id,
+            "total": total,
+        }
 
     async def process_job(self, payload: dict[str, Any]) -> None:
         job_id = payload["add_member_job_id"]

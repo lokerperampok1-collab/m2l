@@ -8,11 +8,16 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from telegram_core.bot.handlers.start import (
+    auto_add_keyboard,
     auto_broadcast_keyboard,
     add_choice_keyboard,
     build_account_actions,
     build_accounts_keyboard,
+    handle_auto_add_menu,
+    handle_accounts,
+    handle_start,
     parse_account_range,
+    render_auto_add_config,
     render_auto_broadcast_payload,
     render_account_detail,
     render_add_members_progress,
@@ -23,6 +28,45 @@ from telegram_core.bot.handlers.start import (
 
 def build_accounts(count: int) -> list[dict]:
     return [{"phone": f"+100{index}"} for index in range(1, count + 1)]
+
+
+class DummyRuntime:
+    def __init__(self, accounts: list[dict]):
+        self._accounts = accounts
+
+    async def list_accounts(self) -> list[dict]:
+        return self._accounts
+
+    async def list_valid_accounts(self) -> list[dict]:
+        return self._accounts
+
+
+class DummyAdminState:
+    def __init__(self):
+        self.calls: list[tuple[int, object, dict]] = []
+
+    def set_step(self, user_id: int, step, **kwargs):
+        self.calls.append((user_id, step, kwargs))
+
+
+class DummyMessage:
+    def __init__(self, user_id: int = 1):
+        self.from_user = type("User", (), {"id": user_id})()
+        self.answers: list[tuple[str, object]] = []
+
+    async def answer(self, text: str, reply_markup=None):
+        self.answers.append((text, reply_markup))
+
+
+class DummyAddMembers:
+    def __init__(self, config=None):
+        self._config = config
+
+    async def get_auto_add_config(self):
+        return self._config
+
+    async def is_auto_add_enabled(self):
+        return bool((self._config or {}).get("enabled", False))
 
 
 def test_parse_account_range_all():
@@ -129,15 +173,30 @@ def test_add_choice_keyboard_includes_new_instant_modes():
 
 
 def test_auto_broadcast_keyboard_and_rendering():
-    keyboard = auto_broadcast_keyboard(True)
+    keyboard = auto_broadcast_keyboard(True, False)
     rows = [[button.text for button in row] for row in keyboard.inline_keyboard]
-    assert rows == [["Set Teks"], ["Set Foto + Caption"], ["Preview"], ["Clear"], ["Back"]]
+    assert rows == [["Set Teks"], ["Set Foto + Caption"], ["Preview"], ["Enable"], ["Clear"], ["Back"]]
 
-    text_summary = render_auto_broadcast_payload({"type": "text", "text": "hello", "updated_by": 1})
+    text_summary = render_auto_broadcast_payload({"type": "text", "text": "hello", "updated_by": 1, "enabled": True})
+    assert "Status: enabled" in text_summary
     assert "Type: text" in text_summary
     assert "Text: hello" in text_summary
 
     empty_summary = render_auto_broadcast_payload(None)
+    assert "belum diatur" in empty_summary
+
+
+def test_auto_add_keyboard_and_rendering():
+    keyboard = auto_add_keyboard(True, False)
+    rows = [[button.text for button in row] for row in keyboard.inline_keyboard]
+    assert rows == [["Set Group"], ["Preview"], ["Enable"], ["Clear"], ["Back"]]
+
+    summary = render_auto_add_config({"group_ref": "@group", "updated_by": 1, "updated_at": "2026-03-28T12:00:00+00:00", "enabled": True})
+    assert "Auto Add To Group" in summary
+    assert "Status: enabled" in summary
+    assert "Group: @group" in summary
+
+    empty_summary = render_auto_add_config(None)
     assert "belum diatur" in empty_summary
 
 
@@ -160,3 +219,43 @@ def test_render_account_detail_matches_operator_style():
     assert "Pilih menu:" in text
     assert "Created:" not in text
     assert "Authorized:" not in text
+
+
+@pytest.mark.asyncio
+async def test_handle_start_shows_account_list_for_admin():
+    message = DummyMessage()
+    runtime = DummyRuntime([{"phone": "+1001"}])
+    admin_state = DummyAdminState()
+
+    await handle_start(message, {1}, runtime, admin_state)
+
+    assert len(message.answers) == 1
+    assert message.answers[0][0] == "Accounts: 1 total, page 1/1"
+    assert admin_state.calls == [(1, None, {"accounts_page": 0, "accounts_view": "all"})]
+
+
+@pytest.mark.asyncio
+async def test_handle_accounts_matches_start_alias():
+    message = DummyMessage()
+    runtime = DummyRuntime([{"phone": "+1001"}])
+    admin_state = DummyAdminState()
+
+    await handle_accounts(message, {1}, runtime, admin_state)
+
+    assert len(message.answers) == 1
+    assert message.answers[0][0] == "Accounts: 1 total, page 1/1"
+    assert admin_state.calls == [(1, None, {"accounts_page": 0, "accounts_view": "all"})]
+
+
+@pytest.mark.asyncio
+async def test_handle_auto_add_menu_renders_current_config():
+    message = DummyMessage()
+    add_members = DummyAddMembers({"group_ref": "@group", "updated_by": 1, "updated_at": "2026-03-28T12:00:00+00:00", "enabled": True})
+    admin_state = DummyAdminState()
+
+    await handle_auto_add_menu(message, {1}, add_members, admin_state)
+
+    assert len(message.answers) == 1
+    assert "Auto Add To Group" in message.answers[0][0]
+    assert "Group: @group" in message.answers[0][0]
+    assert admin_state.calls == [(1, None, {})]

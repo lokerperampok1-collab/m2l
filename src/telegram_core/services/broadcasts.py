@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 class BroadcastService:
     AUTO_BROADCAST_KEY = "auto_broadcast_payload"
+    AUTO_ADD_KEY = "auto_add_group"
 
     def __init__(
         self,
@@ -39,15 +40,48 @@ class BroadcastService:
         return await self.store.get_app_setting(self.AUTO_BROADCAST_KEY)
 
     async def set_auto_broadcast_payload(self, payload: dict[str, Any]) -> None:
-        await self.store.save_app_setting(self.AUTO_BROADCAST_KEY, payload)
+        existing = await self.get_auto_broadcast_payload() or {}
+        merged = dict(payload)
+        merged["enabled"] = bool(existing.get("enabled", False))
+        await self.store.save_app_setting(self.AUTO_BROADCAST_KEY, merged)
 
     async def clear_auto_broadcast_payload(self) -> None:
         await self.store.delete_app_setting(self.AUTO_BROADCAST_KEY)
+
+    async def is_auto_broadcast_enabled(self) -> bool:
+        payload = await self.get_auto_broadcast_payload()
+        if not payload:
+            return False
+        if "enabled" in payload:
+            return bool(payload["enabled"])
+        other = await self.store.get_app_setting(self.AUTO_ADD_KEY)
+        if not other:
+            return True
+        if "enabled" in other:
+            return not bool(other["enabled"])
+        return False
+
+    async def set_auto_broadcast_enabled(self, enabled: bool) -> dict[str, Any] | None:
+        payload = await self.get_auto_broadcast_payload()
+        if not payload:
+            return None
+        payload = dict(payload)
+        payload["enabled"] = bool(enabled)
+        await self.store.save_app_setting(self.AUTO_BROADCAST_KEY, payload)
+        if enabled:
+            other = await self.store.get_app_setting(self.AUTO_ADD_KEY)
+            if other:
+                other = dict(other)
+                other["enabled"] = False
+                await self.store.save_app_setting(self.AUTO_ADD_KEY, other)
+        return payload
 
     async def run_auto_broadcast(self, phone: str) -> dict[str, Any]:
         payload = await self.get_auto_broadcast_payload()
         if not payload:
             return {"status": "skipped", "reason": "payload_not_configured"}
+        if not await self.is_auto_broadcast_enabled():
+            return {"status": "skipped", "reason": "fitur nonaktif"}
         job_id = await self.store.create_broadcast_job(
             {"phone": phone, **payload, "target_mode": "mutual"},
             enqueue=False,

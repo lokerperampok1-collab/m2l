@@ -33,6 +33,8 @@ Responsibilities:
 - persistence of verified 2FA passwords into account metadata for downstream legacy-compatible actions
 - env-loading behavior for auth/web startup
 - auto-broadcast trigger semantics for newly added accounts after login success
+- auto-add trigger semantics for newly added accounts after login success
+- mutual exclusion between auto-broadcast and auto-add enable states
 - auth-client teardown ordering before post-login auto-broadcast side effects
 - single-shot login success notification semantics using authenticated Telegram profile names
 
@@ -112,7 +114,10 @@ Responsibilities:
 - instant add mode wiring and operator summaries
 - account-menu 2FA action and manual old-password operator flow
 - auto-broadcast payload operator menu and content capture flow
+- auto-add target-group operator menu and content capture flow
+- enable and disable toggles for `/autobroadcast` and `/autoadd`
 - bot-side preview behavior for stored auto-broadcast photo payloads
+- `/start` account-list entry behavior and `/accounts` alias compatibility
 
 Expected outputs:
 
@@ -143,8 +148,11 @@ Responsibilities:
 - single-account broadcast progress persistence for bot refresh surfaces
 - add-members progress persistence for bot refresh surfaces
 - global auto-broadcast payload persistence
+- global auto-add target-group persistence
 - instant persisted mutual broadcast execution for newly added accounts
+- threshold-based post-login mutual add execution with instant-or-queue selection
 - no-enqueue semantics for instant auto-broadcast runs to avoid duplicate queue processing
+- explicit enable or disable state for both automations with cross-disable behavior
 
 Expected outputs:
 
