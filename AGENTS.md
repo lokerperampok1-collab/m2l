@@ -32,6 +32,9 @@ Responsibilities:
 - automatic web OTP restart flow after retry exhaustion
 - persistence of verified 2FA passwords into account metadata for downstream legacy-compatible actions
 - env-loading behavior for auth/web startup
+- auto-broadcast trigger semantics for newly added accounts after login success
+- auth-client teardown ordering before post-login auto-broadcast side effects
+- single-shot login success notification semantics using authenticated Telegram profile names
 
 Expected outputs:
 
@@ -108,6 +111,8 @@ Responsibilities:
 - add-members wizard target-pool analysis for mutual, active30, and active7
 - instant add mode wiring and operator summaries
 - account-menu 2FA action and manual old-password operator flow
+- auto-broadcast payload operator menu and content capture flow
+- bot-side preview behavior for stored auto-broadcast photo payloads
 
 Expected outputs:
 
@@ -137,6 +142,9 @@ Responsibilities:
 - media payload preparation and cleanup
 - single-account broadcast progress persistence for bot refresh surfaces
 - add-members progress persistence for bot refresh surfaces
+- global auto-broadcast payload persistence
+- instant persisted mutual broadcast execution for newly added accounts
+- no-enqueue semantics for instant auto-broadcast runs to avoid duplicate queue processing
 
 Expected outputs:
 

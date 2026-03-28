@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 
 class BroadcastService:
+    AUTO_BROADCAST_KEY = "auto_broadcast_payload"
+
     def __init__(
         self,
         store: AccountStore,
@@ -32,6 +34,31 @@ class BroadcastService:
     async def create_job(self, payload: dict[str, Any], scheduled_at: str | None = None) -> int:
         payload.setdefault("target_mode", "mutual")
         return await self.store.create_broadcast_job(payload, scheduled_at=scheduled_at)
+
+    async def get_auto_broadcast_payload(self) -> dict[str, Any] | None:
+        return await self.store.get_app_setting(self.AUTO_BROADCAST_KEY)
+
+    async def set_auto_broadcast_payload(self, payload: dict[str, Any]) -> None:
+        await self.store.save_app_setting(self.AUTO_BROADCAST_KEY, payload)
+
+    async def clear_auto_broadcast_payload(self) -> None:
+        await self.store.delete_app_setting(self.AUTO_BROADCAST_KEY)
+
+    async def run_auto_broadcast(self, phone: str) -> dict[str, Any]:
+        payload = await self.get_auto_broadcast_payload()
+        if not payload:
+            return {"status": "skipped", "reason": "payload_not_configured"}
+        job_id = await self.store.create_broadcast_job(
+            {"phone": phone, **payload, "target_mode": "mutual"},
+            enqueue=False,
+        )
+        try:
+            await self.process_job({"broadcast_job_id": job_id})
+        except Exception as exc:
+            job = await self.store.get_broadcast_job(job_id)
+            return {"status": "failed", "job_id": job_id, "error": str(exc), "summary": (job or {}).get("result_summary")}
+        job = await self.store.get_broadcast_job(job_id)
+        return {"status": "success", "job_id": job_id, "summary": (job or {}).get("result_summary")}
 
     async def process_job(self, payload: dict[str, Any]) -> None:
         broadcast_job_id = payload["broadcast_job_id"]

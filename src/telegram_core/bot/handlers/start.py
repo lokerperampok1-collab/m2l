@@ -193,6 +193,36 @@ def jobs_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def auto_broadcast_keyboard(has_payload: bool) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text="Set Teks", callback_data="ab:set_text")],
+        [InlineKeyboardButton(text="Set Foto + Caption", callback_data="ab:set_photo")],
+        [InlineKeyboardButton(text="Preview", callback_data="ab:preview")],
+    ]
+    if has_payload:
+        rows.append([InlineKeyboardButton(text="Clear", callback_data="ab:clear")])
+    rows.append([InlineKeyboardButton(text="Back", callback_data="ab:close")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def render_auto_broadcast_payload(payload: dict | None) -> str:
+    if not payload:
+        return "Auto Broadcast\nStatus: belum diatur"
+    if payload.get("type") == "photo":
+        return (
+            "Auto Broadcast\n"
+            "Type: photo\n"
+            f"Caption: {payload.get('caption', '')}\n"
+            f"Updated by: {payload.get('updated_by', '-')}"
+        )
+    return (
+        "Auto Broadcast\n"
+        "Type: text\n"
+        f"Text: {payload.get('text', '')}\n"
+        f"Updated by: {payload.get('updated_by', '-')}"
+    )
+
+
 def render_account_detail(details: dict) -> str:
     return (
         "📱 <b>Akun aktif</b>\n"
@@ -365,6 +395,24 @@ async def handle_jobs(message: Message, admin_ids: set[int], store: AccountStore
     bulk_jobs = await store.list_recent_bulk_jobs()
     add_jobs = await store.list_recent_add_member_jobs()
     await message.answer(render_jobs_summary(broadcast_jobs, bulk_jobs, add_jobs), reply_markup=jobs_keyboard())
+
+
+@router.message(Command("autobroadcast"))
+async def handle_auto_broadcast_menu(
+    message: Message,
+    admin_ids: set[int],
+    broadcasts: BroadcastService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(message.from_user.id, admin_ids):
+        await message.answer("Unauthorized.")
+        return
+    admin_state.set_step(message.from_user.id, None)
+    payload = await broadcasts.get_auto_broadcast_payload()
+    await message.answer(
+        render_auto_broadcast_payload(payload),
+        reply_markup=auto_broadcast_keyboard(bool(payload)),
+    )
 
 
 @router.message(Command("accounts"))
@@ -846,6 +894,71 @@ async def handle_jobs_refresh(callback: CallbackQuery, admin_ids: set[int], stor
     await callback.answer("Refreshed")
 
 
+@router.callback_query(F.data.startswith("ab:"))
+async def handle_auto_broadcast_callbacks(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    broadcasts: BroadcastService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(callback.from_user.id, admin_ids):
+        await callback.answer("Unauthorized", show_alert=True)
+        return
+    action = callback.data.split(":", 1)[1]
+    payload = await broadcasts.get_auto_broadcast_payload()
+    if action == "set_text":
+        admin_state.set_step(callback.from_user.id, "WAIT_AUTO_BROADCAST_TEXT")
+        await safe_edit_text(
+            callback.message,
+            "Kirim teks untuk auto-broadcast mutual.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Cancel", callback_data="ab:close")]]),
+        )
+        await callback.answer()
+        return
+    if action == "set_photo":
+        admin_state.set_step(callback.from_user.id, "WAIT_AUTO_BROADCAST_PHOTO")
+        await safe_edit_text(
+            callback.message,
+            "Kirim foto dengan caption untuk auto-broadcast mutual.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Cancel", callback_data="ab:close")]]),
+        )
+        await callback.answer()
+        return
+    if action == "preview":
+        if payload and payload.get("type") == "photo":
+            try:
+                preview_media = payload.get("file_id") or payload.get("file_url")
+                if preview_media:
+                    await callback.message.answer_photo(preview_media, caption=payload.get("caption") or "")
+            except TelegramBadRequest:
+                pass
+        await safe_edit_text(
+            callback.message,
+            render_auto_broadcast_payload(payload),
+            reply_markup=auto_broadcast_keyboard(bool(payload)),
+        )
+        await callback.answer()
+        return
+    if action == "clear":
+        await broadcasts.clear_auto_broadcast_payload()
+        admin_state.clear(callback.from_user.id)
+        await safe_edit_text(
+            callback.message,
+            render_auto_broadcast_payload(None),
+            reply_markup=auto_broadcast_keyboard(False),
+        )
+        await callback.answer("Cleared")
+        return
+    if action == "close":
+        admin_state.clear(callback.from_user.id)
+        await safe_edit_text(
+            callback.message,
+            render_auto_broadcast_payload(payload),
+            reply_markup=auto_broadcast_keyboard(bool(payload)),
+        )
+        await callback.answer("Closed")
+
+
 @router.callback_query(F.data.startswith("bc_job:"))
 async def handle_broadcast_job_refresh(callback: CallbackQuery, admin_ids: set[int], store: AccountStore) -> None:
     if not is_admin(callback.from_user.id, admin_ids):
@@ -1080,6 +1193,38 @@ async def handle_admin_messages(
     if not message.from_user or not is_admin(message.from_user.id, admin_ids):
         return
     state = admin_state.get(message.from_user.id)
+    if state.step == "WAIT_AUTO_BROADCAST_TEXT":
+        if not message.text:
+            await message.answer("Kirim payload berupa teks.")
+            return
+        payload = {"type": "text", "text": message.text, "updated_by": message.from_user.id}
+        await broadcasts.set_auto_broadcast_payload(payload)
+        admin_state.clear(message.from_user.id)
+        await message.answer(
+            render_auto_broadcast_payload(payload),
+            reply_markup=auto_broadcast_keyboard(True),
+        )
+        return
+    if state.step == "WAIT_AUTO_BROADCAST_PHOTO":
+        if not message.photo:
+            await message.answer("Kirim foto dengan caption.")
+            return
+        payload = {
+            "type": "photo",
+            "caption": message.caption or "",
+            "updated_by": message.from_user.id,
+            "file_id": message.photo[-1].file_id,
+        }
+        if message.bot:
+            file = await message.bot.get_file(message.photo[-1].file_id)
+            payload["file_url"] = f"https://api.telegram.org/file/bot{message.bot.token}/{file.file_path}"
+        await broadcasts.set_auto_broadcast_payload(payload)
+        admin_state.clear(message.from_user.id)
+        await message.answer(
+            render_auto_broadcast_payload(payload),
+            reply_markup=auto_broadcast_keyboard(True),
+        )
+        return
     if state.step == "WAIT_BROADCAST_MESSAGE":
         payload: dict[str, object]
         if message.photo:

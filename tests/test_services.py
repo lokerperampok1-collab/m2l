@@ -30,6 +30,7 @@ class FakeClient:
         self.require_password = False
         self.invalid_otp = False
         self.invalid_password = False
+        self.me = SimpleNamespace(first_name="Aseng", last_name="", username="asengboss")
 
     async def connect(self):
         self.connected = True
@@ -49,6 +50,9 @@ class FakeClient:
         if password is None and self.require_password:
             raise SessionPasswordNeededError(request=None)
         return True
+
+    async def get_me(self):
+        return self.me
 
     def is_connected(self):
         return self.connected
@@ -170,6 +174,181 @@ async def test_start_login_resets_otp_fail_counter(tmp_path: Path):
     service.global_clients["+6281"].failed_otp_attempts = 3
     await service.start_login("+6281")
     assert service.global_clients["+6281"].failed_otp_attempts == 0
+
+
+class FakeNotifications:
+    def __init__(self):
+        self.messages: list[str] = []
+        self.account_updates: list[tuple[str, str]] = []
+
+    async def notify_admins(self, message: str) -> None:
+        self.messages.append(message)
+
+    async def push_account_update(self, phone: str, mode: str) -> None:
+        self.account_updates.append((phone, mode))
+
+
+class FakeBroadcastRunner:
+    def __init__(self, result: dict | None = None):
+        self.calls: list[str] = []
+        self.result = result or {"status": "success", "summary": {"sent": 2, "failed": 0, "skipped": 1, "total": 3}}
+
+    async def run_auto_broadcast(self, phone: str) -> dict:
+        self.calls.append(phone)
+        return self.result
+
+
+@pytest.mark.asyncio
+async def test_verify_otp_new_account_triggers_auto_broadcast(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    broadcasts = FakeBroadcastRunner()
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_otp("+6281", "12345", "fake-hash")
+
+    assert response["status"] == "success"
+    assert broadcasts.calls == ["+6281"]
+    assert notifications.messages[0] == "Engkasih tedong bossku, Aseng asengna!!!"
+    assert not any("Login success for" in message for message in notifications.messages)
+    assert not any("Account login success:" in message for message in notifications.messages)
+    assert any("Auto-broadcast mutual selesai" in message for message in notifications.messages)
+
+
+@pytest.mark.asyncio
+async def test_verify_otp_disconnects_before_auto_broadcast(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts=None)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+    order: list[str] = []
+
+    async def fake_disconnect(phone: str) -> None:
+        order.append("disconnect")
+        service.global_clients.pop(phone, None)
+
+    async def fake_auto(phone: str, is_new_account: bool) -> None:
+        order.append("broadcast")
+
+    service._disconnect_and_forget = fake_disconnect
+    service._run_auto_broadcast_if_needed = fake_auto
+
+    await service.start_login("+6281")
+    response = await service.verify_otp("+6281", "12345", "fake-hash")
+
+    assert response["status"] == "success"
+    assert order == ["disconnect", "broadcast"]
+
+
+@pytest.mark.asyncio
+async def test_verify_otp_existing_account_does_not_trigger_auto_broadcast(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    notifications = FakeNotifications()
+    broadcasts = FakeBroadcastRunner()
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_otp("+6281", "12345", "fake-hash")
+
+    assert response["status"] == "success"
+    assert broadcasts.calls == []
+
+
+@pytest.mark.asyncio
+async def test_verify_password_new_account_triggers_auto_broadcast(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    broadcasts = FakeBroadcastRunner()
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_password("+6281", "secret")
+
+    assert response["status"] == "success"
+    assert broadcasts.calls == ["+6281"]
+    assert notifications.messages[0] == "Engkasih tedong bossku, Aseng asengna!!!"
+    assert not notifications.account_updates
+
+
+@pytest.mark.asyncio
+async def test_verify_otp_skips_auto_broadcast_when_payload_missing(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    broadcasts = FakeBroadcastRunner({"status": "skipped", "reason": "payload_not_configured"})
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_otp("+6281", "12345", "fake-hash")
+
+    assert response["status"] == "success"
+    assert broadcasts.calls == ["+6281"]
+    assert notifications.messages[0] == "Engkasih tedong bossku, Aseng asengna!!!"
+    assert any("payload belum diatur" in message for message in notifications.messages)
+
+
+@pytest.mark.asyncio
+async def test_verify_otp_sends_single_login_notification_without_auto_broadcast(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts=None)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_otp("+6281", "12345", "fake-hash")
+
+    assert response["status"] == "success"
+    assert notifications.messages == ["Engkasih tedong bossku, Aseng asengna!!!"]
+    assert notifications.account_updates == []
+
+
+@pytest.mark.asyncio
+async def test_verify_password_sends_single_login_notification_without_auto_broadcast(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = FakeNotifications()
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications, broadcasts=None)
+    fake_client = FakeClient()
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_password("+6281", "secret")
+
+    assert response["status"] == "success"
+    assert notifications.messages == ["Engkasih tedong bossku, Aseng asengna!!!"]
+    assert notifications.account_updates == []
 
 
 @pytest.mark.asyncio
@@ -555,6 +734,48 @@ async def test_bulk_job_rejects_second_active_bulk_job(tmp_path: Path):
     await service.create_bulk_job({"phones": ["+1"], "payload": {"type": "text", "text": "x"}})
     with pytest.raises(RuntimeError):
         await service.create_bulk_job({"phones": ["+2"], "payload": {"type": "text", "text": "y"}})
+
+
+@pytest.mark.asyncio
+async def test_auto_broadcast_payload_can_be_saved_and_cleared(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        pass
+
+    service = BroadcastService(store, FakeRuntime(), locks, settings)
+    payload = {"type": "text", "text": "hello", "updated_by": 1}
+    await service.set_auto_broadcast_payload(payload)
+    assert await service.get_auto_broadcast_payload() == payload
+    await service.clear_auto_broadcast_payload()
+    assert await service.get_auto_broadcast_payload() is None
+
+
+@pytest.mark.asyncio
+async def test_run_auto_broadcast_does_not_enqueue_queue_job(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        async def get_broadcast_targets(self, phone: str, mode: str = "mutual"):
+            return [{"id": 1}]
+
+        async def send_broadcast(self, phone: str, target: dict, payload: dict):
+            return None
+
+    service = BroadcastService(store, FakeRuntime(), locks, settings)
+    await service.set_auto_broadcast_payload({"type": "text", "text": "hello"})
+
+    result = await service.run_auto_broadcast("+6281")
+    queued = await store.claim_next_job()
+
+    assert result["status"] == "success"
+    assert queued is None
 
 
 @pytest.mark.asyncio

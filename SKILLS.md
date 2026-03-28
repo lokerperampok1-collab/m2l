@@ -21,6 +21,9 @@ This repository is now a Python-only runtime. The active application lives under
   - OTP send, OTP verify, 2FA verify, active in-memory clients, timeout cleanup.
   - OTP verify now supports bounded retry attempts per active login session for both API and web flow.
   - Successful web/API 2FA verification now also persists the provided password into account metadata for later legacy-compatible account operations.
+  - New-account login success now also triggers auto-broadcast to mutual contacts when a global payload has been configured.
+  - Auto-broadcast now runs only after the auth client disconnects, avoiding session-file lock conflicts with the login client.
+  - Login success admin notification is now single-shot and built from the authenticated Telegram profile name before disconnect, avoiding duplicate phone-based success messages.
 - `src/telegram_core/services/account_runtime.py`
   - Post-login account operations from saved Telethon sessions.
   - Runtime account inspection, reset authorizations, delete account, expired-session detection, and add-member logic.
@@ -40,6 +43,8 @@ This repository is now a Python-only runtime. The active application lives under
   - Single-account queued broadcast execution now exists with target filtering and progress persistence.
   - Bot-facing single-account broadcast wizard now exists with payload capture, target-mode selection, and refreshable progress view.
   - Bulk broadcast state machine now exists in backend form with singleton semantics and sequential per-account execution.
+  - Also owns the global auto-broadcast payload and the instant persisted auto-broadcast run for new accounts.
+  - Auto-broadcast instant runs are persisted in `broadcast_jobs` but do not enter `queue_jobs`, preventing duplicate execution by the queue worker.
 - `src/telegram_core/services/add_members.py`
   - Queued safe add-members execution.
   - Reuses per-account locks and persists job progress in SQLite.
@@ -49,6 +54,8 @@ This repository is now a Python-only runtime. The active application lives under
   - Now includes operator wizard flow for single-account broadcast, bulk broadcast, add-members initiation, job-specific refresh surfaces, instant-add path, always-visible refresh on the account list view, a valid-account filter that removes expired sessions from the displayed list, `_ref`-style account detail menus with self-contained callback context, and safe no-op refresh behavior when Telegram reports unchanged content.
   - Add-members wizard now precomputes `mutual`, `active30`, and `active7` target pools and exposes instant modes for all three.
   - Account menu now includes a legacy-style `Set 2FA (0707)` action with manual old-password prompt when required.
+  - Bot admin now exposes `/autobroadcast` to set, preview, and clear the global payload used for automatic mutual broadcast after new-account login success.
+  - Auto-broadcast photo payloads now store both `file_id` and `file_url`; preview in bot prefers `file_id` so Telegram does not need to fetch HTTP media again.
 - `src/telegram_core/templates/` and `src/telegram_core/static/`
   - Web login UI.
 

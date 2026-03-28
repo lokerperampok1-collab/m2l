@@ -84,6 +84,11 @@ class AccountStore:
                     admin_id INTEGER PRIMARY KEY,
                     role TEXT NOT NULL DEFAULT 'admin'
                 );
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    setting_key TEXT PRIMARY KEY,
+                    setting_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
                 """
             )
             await db.executemany(
@@ -146,16 +151,58 @@ class AccountStore:
             )
             await db.commit()
 
-    async def create_broadcast_job(self, payload: dict[str, Any], scheduled_at: str | None = None) -> int:
+    async def get_app_setting(self, setting_key: str) -> dict[str, Any] | None:
+        async with aiosqlite.connect(self.database_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT setting_json
+                FROM app_settings
+                WHERE setting_key=?
+                """,
+                (setting_key,),
+            )
+            row = await cursor.fetchone()
+            if not row:
+                return None
+            return json.loads(row["setting_json"])
+
+    async def save_app_setting(self, setting_key: str, value: dict[str, Any]) -> None:
+        async with aiosqlite.connect(self.database_path) as db:
+            await db.execute(
+                """
+                INSERT INTO app_settings (setting_key, setting_json, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(setting_key) DO UPDATE SET
+                    setting_json=excluded.setting_json,
+                    updated_at=CURRENT_TIMESTAMP
+                """,
+                (setting_key, json.dumps(value)),
+            )
+            await db.commit()
+
+    async def delete_app_setting(self, setting_key: str) -> None:
+        async with aiosqlite.connect(self.database_path) as db:
+            await db.execute("DELETE FROM app_settings WHERE setting_key=?", (setting_key,))
+            await db.commit()
+
+    async def create_broadcast_job(
+        self,
+        payload: dict[str, Any],
+        scheduled_at: str | None = None,
+        *,
+        enqueue: bool = True,
+    ) -> int:
         async with aiosqlite.connect(self.database_path) as db:
             cursor = await db.execute(
-                "INSERT INTO broadcast_jobs (payload, status, scheduled_at) VALUES (?, 'queued', ?)",
-                (json.dumps(payload), scheduled_at),
+                "INSERT INTO broadcast_jobs (payload, status, scheduled_at) VALUES (?, ?, ?)",
+                (json.dumps(payload), "queued" if enqueue else "processing", scheduled_at),
             )
-            await db.execute(
-                "INSERT INTO queue_jobs (job_type, payload, status) VALUES ('broadcast', ?, 'queued')",
-                (json.dumps({"broadcast_job_id": cursor.lastrowid}),),
-            )
+            if enqueue:
+                await db.execute(
+                    "INSERT INTO queue_jobs (job_type, payload, status) VALUES ('broadcast', ?, 'queued')",
+                    (json.dumps({"broadcast_job_id": cursor.lastrowid}),),
+                )
             await db.commit()
             return int(cursor.lastrowid)
 

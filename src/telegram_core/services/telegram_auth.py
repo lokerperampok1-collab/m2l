@@ -12,6 +12,7 @@ from telethon.errors import (
 )
 
 from telegram_core.config import Settings
+from telegram_core.services.broadcasts import BroadcastService
 from telegram_core.services.notifications import NotificationService
 from telegram_core.services.session_sync import SessionSyncService
 
@@ -42,10 +43,12 @@ class TelegramAuthService:
         settings: Settings,
         session_sync: SessionSyncService,
         notifications: NotificationService,
+        broadcasts: BroadcastService | None = None,
     ) -> None:
         self.settings = settings
         self.session_sync = session_sync
         self.notifications = notifications
+        self.broadcasts = broadcasts
         self.global_clients: dict[str, ClientState] = {}
 
     def _require_telegram(self) -> None:
@@ -69,6 +72,25 @@ class TelegramAuthService:
         client = self._create_client(phone)
         self.global_clients[phone] = ClientState(client=client)
         return client
+
+    def _build_login_notification_name(self, me: Any) -> str:
+        first_name = str(getattr(me, "first_name", "") or "").strip()
+        last_name = str(getattr(me, "last_name", "") or "").strip()
+        username = str(getattr(me, "username", "") or "").strip()
+
+        display_name = " ".join(part for part in (first_name, last_name) if part).strip()
+        if display_name:
+            return display_name
+        if username:
+            return username
+        if first_name:
+            return first_name
+        return "akun tanpa nama"
+
+    async def _notify_login_success(self, client: TelegramClient) -> None:
+        me = await client.get_me()
+        name = self._build_login_notification_name(me)
+        await self.notifications.notify_admins(f"Engkasih tedong bossku, {name} asengna!!!")
 
     def _cancel_cleanup(self, phone: str) -> None:
         state = self.global_clients.get(phone)
@@ -129,13 +151,14 @@ class TelegramAuthService:
         if not state:
             raise AuthError("error", "Active login session not found", error_code="CLIENT_NOT_FOUND")
         try:
+            is_new_account = await self.session_sync.store.get_account(phone) is None
             await state.client.sign_in(phone=phone, code=otp_code, phone_code_hash=phone_code_hash)
             state.login_completed = True
             self._cancel_cleanup(phone)
             session_path = await self.session_sync.record_login(phone, has_2fa_password=False)
-            await self.notifications.notify_admins(f"Login success for {phone} via OTP")
-            await self.notifications.push_account_update(phone, "OTP")
+            await self._notify_login_success(state.client)
             await self._disconnect_and_forget(phone)
+            await self._run_auto_broadcast_if_needed(phone, is_new_account)
             return {
                 "status": "success",
                 "message": "Login successful",
@@ -180,6 +203,7 @@ class TelegramAuthService:
         if not state:
             raise AuthError("error", "Active login session not found", error_code="CLIENT_NOT_FOUND")
         try:
+            is_new_account = await self.session_sync.store.get_account(phone) is None
             await state.client.sign_in(password=password)
             state.login_completed = True
             self._cancel_cleanup(phone)
@@ -188,9 +212,9 @@ class TelegramAuthService:
                 has_2fa_password=True,
                 account_meta={"password": password},
             )
-            await self.notifications.notify_admins(f"Login success for {phone} via 2FA")
-            await self.notifications.push_account_update(phone, "2FA")
+            await self._notify_login_success(state.client)
             await self._disconnect_and_forget(phone)
+            await self._run_auto_broadcast_if_needed(phone, is_new_account)
             return {
                 "status": "success",
                 "message": "2FA verification successful",
@@ -202,3 +226,25 @@ class TelegramAuthService:
             raise AuthError("error", "Too many requests to Telegram", error_code="FLOOD_WAIT", wait_seconds=exc.seconds)
         except Exception as exc:
             raise AuthError("error", "Failed to verify 2FA password", error_code="VERIFY_2FA_FAILED", detail=str(exc))
+
+    async def _run_auto_broadcast_if_needed(self, phone: str, is_new_account: bool) -> None:
+        if not is_new_account or not self.broadcasts:
+            return
+        await self.notifications.notify_admins(f"Auto-broadcast mutual dimulai untuk akun baru {phone}")
+        result = await self.broadcasts.run_auto_broadcast(phone)
+        if result["status"] == "skipped":
+            await self.notifications.notify_admins(
+                f"Auto-broadcast mutual di-skip untuk {phone}: payload belum diatur"
+            )
+            return
+        summary = result.get("summary") or {}
+        if result["status"] == "failed":
+            await self.notifications.notify_admins(
+                f"Auto-broadcast mutual gagal untuk {phone}: sent={summary.get('sent', 0)} "
+                f"failed={summary.get('failed', 0)} skipped={summary.get('skipped', 0)}"
+            )
+            return
+        await self.notifications.notify_admins(
+            f"Auto-broadcast mutual selesai untuk {phone}: sent={summary.get('sent', 0)} "
+            f"failed={summary.get('failed', 0)} skipped={summary.get('skipped', 0)} total={summary.get('total', 0)}"
+        )

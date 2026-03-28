@@ -8,10 +8,12 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from telegram_core.bot.handlers.start import (
+    auto_broadcast_keyboard,
     add_choice_keyboard,
     build_account_actions,
     build_accounts_keyboard,
     parse_account_range,
+    render_auto_broadcast_payload,
     render_account_detail,
     render_add_members_progress,
     render_bulk_progress,
@@ -124,6 +126,19 @@ def test_add_choice_keyboard_includes_new_instant_modes():
         ["Instant Active7"],
         ["Cancel"],
     ]
+
+
+def test_auto_broadcast_keyboard_and_rendering():
+    keyboard = auto_broadcast_keyboard(True)
+    rows = [[button.text for button in row] for row in keyboard.inline_keyboard]
+    assert rows == [["Set Teks"], ["Set Foto + Caption"], ["Preview"], ["Clear"], ["Back"]]
+
+    text_summary = render_auto_broadcast_payload({"type": "text", "text": "hello", "updated_by": 1})
+    assert "Type: text" in text_summary
+    assert "Text: hello" in text_summary
+
+    empty_summary = render_auto_broadcast_payload(None)
+    assert "belum diatur" in empty_summary
 
 
 def test_render_account_detail_matches_operator_style():
