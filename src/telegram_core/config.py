@@ -3,6 +3,33 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+def parse_dotenv_line(raw_line: str) -> tuple[str, str] | None:
+    line = raw_line.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        return None
+    key, value = line.split("=", 1)
+    key = key.strip()
+    value = value.strip()
+    if not key:
+        return None
+    if value and value[0] == value[-1] and value[0] in {'"', "'"}:
+        value = value[1:-1]
+    return key, value
+
+
+def load_dotenv_file(path: Path, *, override: bool = False) -> None:
+    if not path.exists():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        parsed = parse_dotenv_line(raw_line)
+        if not parsed:
+            continue
+        key, value = parsed
+        if not override and key in os.environ:
+            continue
+        os.environ[key] = value
+
+
 @dataclass(slots=True)
 class Settings:
     app_name: str = "Telegram Core"
@@ -57,11 +84,14 @@ def parse_admin_ids(raw_value: str | None) -> list[int]:
 
 
 def load_settings() -> Settings:
+    base_dir = Path(__file__).resolve().parents[2]
+    load_dotenv_file(base_dir / ".env")
     settings = Settings(
         debug=os.getenv("DEBUG", "false").lower() == "true",
         host=os.getenv("HOST", "0.0.0.0"),
         port=int(os.getenv("PORT", "8000")),
         secret_key=os.getenv("SECRET_KEY", "change-me"),
+        base_dir=base_dir,
         tg_api_id=int(os.getenv("TG_API_ID")) if os.getenv("TG_API_ID") else None,
         tg_api_hash=os.getenv("TG_API_HASH"),
         bot_token=os.getenv("BOT_TOKEN"),

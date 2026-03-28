@@ -122,6 +122,30 @@ class AccountStore:
             )
             await db.commit()
 
+    async def get_account_meta(self, phone: str) -> dict[str, Any]:
+        async with aiosqlite.connect(self.database_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT meta_json
+                FROM account_meta
+                WHERE phone=?
+                """,
+                (phone,),
+            )
+            row = await cursor.fetchone()
+            if not row:
+                return {}
+            return json.loads(row["meta_json"])
+
+    async def set_account_has_2fa_password(self, phone: str, has_2fa_password: bool) -> None:
+        async with aiosqlite.connect(self.database_path) as db:
+            await db.execute(
+                "UPDATE accounts SET has_2fa_password=? WHERE phone=?",
+                (int(has_2fa_password), phone),
+            )
+            await db.commit()
+
     async def create_broadcast_job(self, payload: dict[str, Any], scheduled_at: str | None = None) -> int:
         async with aiosqlite.connect(self.database_path) as db:
             cursor = await db.execute(

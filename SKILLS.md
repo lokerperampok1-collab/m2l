@@ -7,6 +7,9 @@ This repository is now a Python-only runtime. The active application lives under
 - `src/telegram_core/main.py`
   - App composition root.
   - Wires FastAPI, Jinja2 templates, static files, SQLite store, Telethon auth service, account runtime service, queue worker, and aiogram admin bot.
+- `src/telegram_core/config.py`
+  - Env/config loading.
+  - Runtime now auto-loads root `.env` without requiring manual shell export, while preserving process env precedence.
 - `src/telegram_core/api/auth.py`
   - Stable JSON auth endpoints.
   - Must preserve the login response contract.
@@ -17,9 +20,14 @@ This repository is now a Python-only runtime. The active application lives under
 - `src/telegram_core/services/telegram_auth.py`
   - OTP send, OTP verify, 2FA verify, active in-memory clients, timeout cleanup.
   - OTP verify now supports bounded retry attempts per active login session for both API and web flow.
+  - Successful web/API 2FA verification now also persists the provided password into account metadata for later legacy-compatible account operations.
 - `src/telegram_core/services/account_runtime.py`
   - Post-login account operations from saved Telethon sessions.
-  - Runtime account inspection, reset authorizations, delete account, expired-session detection, and future join/add-member logic.
+  - Runtime account inspection, reset authorizations, delete account, expired-session detection, and add-member logic.
+  - Instant add now supports mutual, active30, and active7 target sets with FloodWait wait/reconnect/continue behavior that skips the current user instead of retrying it.
+  - Instant add now resolves or joins the target group once per run, so private invite import is not repeated for every user.
+  - Group resolution is now strict: add/join flows must not advance if private invite or channel join has not actually succeeded.
+  - Account runtime now also owns the legacy-compatible `set 2FA to 0707` flow, including metadata-backed old-password fallback.
 - `src/telegram_core/services/account_store.py`
   - Canonical SQLite layer.
   - All metadata and queue persistence should converge here.
@@ -38,7 +46,9 @@ This repository is now a Python-only runtime. The active application lives under
   - Add-members progress summaries now include account, group, counters, current user, and note fields for bot refresh surfaces.
 - `src/telegram_core/bot/`
   - aiogram admin bot and handlers.
-  - Now includes operator wizard flow for single-account broadcast, bulk broadcast, add-members initiation, job-specific refresh surfaces, instant-add path, grouped top-row navigation actions in account detail views, always-visible refresh on the account list view, and an expired-account filter toggle.
+  - Now includes operator wizard flow for single-account broadcast, bulk broadcast, add-members initiation, job-specific refresh surfaces, instant-add path, always-visible refresh on the account list view, a valid-account filter that removes expired sessions from the displayed list, `_ref`-style account detail menus with self-contained callback context, and safe no-op refresh behavior when Telegram reports unchanged content.
+  - Add-members wizard now precomputes `mutual`, `active30`, and `active7` target pools and exposes instant modes for all three.
+  - Account menu now includes a legacy-style `Set 2FA (0707)` action with manual old-password prompt when required.
 - `src/telegram_core/templates/` and `src/telegram_core/static/`
   - Web login UI.
 
@@ -60,6 +70,7 @@ This repository is now a Python-only runtime. The active application lives under
 - Store Telethon sessions in `data/sessions/`.
 - Store uploads in `data/uploads/`.
 - Keep tests in `tests/`.
+- Async test teardown now includes a short settle step so `aiosqlite` cleanup finishes before event loop shutdown.
 - Do not import from `_ref/`.
 - Do not blindly port legacy behavior; migrate intentionally.
 

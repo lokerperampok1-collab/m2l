@@ -1,8 +1,12 @@
 import asyncio
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from telethon.errors import FloodWaitError
+from telethon import functions
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -169,6 +173,42 @@ async def test_start_login_resets_otp_fail_counter(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_verify_password_saves_2fa_password_in_account_meta(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    notifications = NotificationService(settings)
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+    service = TelegramAuthService(settings, session_sync, notifications)
+    fake_client = FakeClient()
+    fake_client.require_password = True
+    service._create_client = lambda phone: fake_client
+
+    await service.start_login("+6281")
+    response = await service.verify_password("+6281", "old-secret")
+
+    meta = await store.get_account_meta("+6281")
+    assert response["status"] == "success"
+    assert meta["has_2fa_password"] is True
+    assert meta["password"] == "old-secret"
+
+
+@pytest.mark.asyncio
+async def test_record_login_preserves_existing_password_meta_on_non_2fa_login(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_sync = SessionSyncService(settings.sessions_dir, store)
+
+    await store.save_account_meta("+6281", {"password": "saved-2fa", "source": "telethon", "has_2fa_password": True})
+    await session_sync.record_login("+6281", has_2fa_password=False)
+
+    meta = await store.get_account_meta("+6281")
+    assert meta["password"] == "saved-2fa"
+    assert meta["has_2fa_password"] is False
+
+
+@pytest.mark.asyncio
 async def test_queue_worker_retries_failed_jobs(tmp_path: Path):
     settings = build_settings(tmp_path)
     store = AccountStore(settings.database_path)
@@ -242,6 +282,224 @@ async def test_list_expired_accounts_filters_inaccessible_sessions(tmp_path: Pat
     expired = await runtime.list_expired_accounts()
 
     assert [account["phone"] for account in expired] == ["+222"]
+
+
+@pytest.mark.asyncio
+async def test_list_valid_accounts_excludes_expired_sessions(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    good_session = settings.sessions_dir / "good.session"
+    bad_session = settings.sessions_dir / "bad.session"
+    good_session.write_text("session")
+    bad_session.write_text("session")
+    await store.upsert_account("+111", str(good_session), "active", False)
+    await store.upsert_account("+222", str(bad_session), "active", False)
+
+    runtime = AccountRuntimeService(settings, store)
+
+    class GoodClient:
+        async def is_user_authorized(self):
+            return True
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        if phone == "+111":
+            return GoodClient()
+        raise RuntimeError("session expired")
+
+    runtime.get_client = fake_get_client
+    valid = await runtime.list_valid_accounts()
+
+    assert [account["phone"] for account in valid] == ["+111"]
+
+
+@pytest.mark.asyncio
+async def test_get_broadcast_targets_supports_active30(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    now = datetime.now(timezone.utc)
+    users = [
+        SimpleNamespace(id=1, mutual_contact=True, bot=False, deleted=False, status=SimpleNamespace(was_online=now - timedelta(days=5))),
+        SimpleNamespace(id=2, mutual_contact=True, bot=False, deleted=False, status=SimpleNamespace(was_online=now - timedelta(days=20))),
+        SimpleNamespace(id=3, mutual_contact=True, bot=False, deleted=False, status=SimpleNamespace(was_online=now - timedelta(days=40))),
+        SimpleNamespace(id=4, mutual_contact=False, bot=False, deleted=False, status=SimpleNamespace(was_online=now - timedelta(days=2))),
+    ]
+
+    class FakeClient:
+        async def __call__(self, request):
+            return SimpleNamespace(users=users)
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    targets = await runtime.get_broadcast_targets("+6281", "active30")
+
+    assert [target["id"] for target in targets] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_resolve_group_entity_requires_private_invite_to_be_joined(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def __call__(self, request):
+            if isinstance(request, functions.messages.CheckChatInviteRequest):
+                return SimpleNamespace()
+            if isinstance(request, functions.messages.ImportChatInviteRequest):
+                return SimpleNamespace()
+            raise AssertionError(f"Unexpected request: {request}")
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+
+    with pytest.raises(ValueError, match="Gagal join grup dari private invite link"):
+        await runtime.resolve_group_entity("+6281", "https://t.me/+abc123")
+
+
+@pytest.mark.asyncio
+async def test_instant_add_members_waits_on_floodwait_and_skips_current_user(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    attempted: list[int] = []
+    slept: list[int] = []
+    reconnects: list[str] = []
+
+    async def fake_add_member(phone: str, group_ref: str, user_id: int, group_entity=None) -> None:
+        attempted.append(user_id)
+        if user_id == 2:
+            raise FloodWaitError(request=None, capture=3)
+        if user_id == 3:
+            raise RuntimeError("USER_PRIVACY_RESTRICTED")
+
+    async def fake_sleep(seconds: int) -> None:
+        slept.append(seconds)
+
+    async def fake_reconnect(phone: str) -> None:
+        reconnects.append(phone)
+
+    async def fake_resolve_group(phone: str, group_ref: str):
+        return object()
+
+    runtime.add_member_to_group = fake_add_member
+    runtime.resolve_group_entity = fake_resolve_group
+    runtime._sleep = fake_sleep
+    runtime.reconnect = fake_reconnect
+
+    result = await runtime.instant_add_members("+6281", "@group", [1, 2, 3, 4])
+
+    assert attempted == [1, 2, 3, 4]
+    assert slept == [8]
+    assert reconnects == ["+6281"]
+    assert result == {"success": 2, "skipped": 1, "failed": 1}
+
+
+@pytest.mark.asyncio
+async def test_instant_add_members_resolves_group_once(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    resolved: list[str] = []
+    reused_entities: list[object] = []
+    group_entity = object()
+
+    async def fake_resolve_group(phone: str, group_ref: str):
+        resolved.append(group_ref)
+        return group_entity
+
+    async def fake_add_member(phone: str, group_ref: str, user_id: int, group_entity=None) -> None:
+        reused_entities.append(group_entity)
+
+    runtime.resolve_group_entity = fake_resolve_group
+    runtime.add_member_to_group = fake_add_member
+
+    result = await runtime.instant_add_members("+6281", "https://t.me/+abc", [1, 2, 3])
+
+    assert resolved == ["https://t.me/+abc"]
+    assert reused_entities == [group_entity, group_entity, group_entity]
+    assert result == {"success": 3, "skipped": 0, "failed": 0}
+
+
+@pytest.mark.asyncio
+async def test_set_2fa_0707_succeeds_and_saves_password_meta(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def __call__(self, request):
+            return SimpleNamespace(has_password=False)
+
+        async def edit_2fa(self, current_password=None, new_password=None, hint=""):
+            assert current_password is None
+            assert new_password == "0707"
+            assert hint == "PASSOBIS OKKOE NURE"
+            return True
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    result = await runtime.set_2fa_0707("+6281")
+
+    account = await store.get_account("+6281")
+    meta = await store.get_account_meta("+6281")
+    assert result == {"success": True}
+    assert account["has_2fa_password"] == 1
+    assert meta["password"] == "0707"
+
+
+@pytest.mark.asyncio
+async def test_set_2fa_0707_requests_old_password_when_missing(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def __call__(self, request):
+            return SimpleNamespace(has_password=True)
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    result = await runtime.set_2fa_0707("+6281")
+
+    assert result["success"] is False
+    assert result["needs_current_password"] is True
 
 
 @pytest.mark.asyncio

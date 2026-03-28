@@ -13,7 +13,13 @@ class SessionSyncService:
         safe_phone = "".join(char for char in phone if char.isdigit()) or "unknown"
         return self.sessions_dir / f"{safe_phone}.session"
 
-    async def record_login(self, phone: str, has_2fa_password: bool) -> str:
+    async def record_login(
+        self,
+        phone: str,
+        has_2fa_password: bool,
+        *,
+        account_meta: dict | None = None,
+    ) -> str:
         session_path = str(self.get_session_path(phone))
         await self.store.upsert_account(
             phone=phone,
@@ -21,8 +27,17 @@ class SessionSyncService:
             status="active",
             has_2fa_password=has_2fa_password,
         )
+        meta = await self.store.get_account_meta(phone)
+        meta.update(
+            {
+                "source": "telethon",
+                "has_2fa_password": has_2fa_password,
+            }
+        )
+        if account_meta:
+            meta.update(account_meta)
         await self.store.save_account_meta(
             phone,
-            {"source": "telethon", "has_2fa_password": has_2fa_password},
+            meta,
         )
         return session_path

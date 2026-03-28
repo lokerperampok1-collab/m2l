@@ -183,7 +183,11 @@ class TelegramAuthService:
             await state.client.sign_in(password=password)
             state.login_completed = True
             self._cancel_cleanup(phone)
-            session_path = await self.session_sync.record_login(phone, has_2fa_password=True)
+            session_path = await self.session_sync.record_login(
+                phone,
+                has_2fa_password=True,
+                account_meta={"password": password},
+            )
             await self.notifications.notify_admins(f"Login success for {phone} via 2FA")
             await self.notifications.push_account_update(phone, "2FA")
             await self._disconnect_and_forget(phone)

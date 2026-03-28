@@ -2,6 +2,7 @@ from math import ceil
 import re
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -19,6 +20,15 @@ RANGE_RE = re.compile(r"^\s*(\d+)\s*[-:]\s*(\d+)\s*$")
 
 def is_admin(user_id: int, admin_ids: set[int]) -> bool:
     return user_id in admin_ids
+
+
+async def safe_edit_text(message: Message, text: str, **kwargs) -> None:
+    try:
+        await message.edit_text(text, **kwargs)
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc):
+            return
+        raise
 
 
 def build_accounts_keyboard(accounts: list[dict], page: int) -> InlineKeyboardMarkup:
@@ -52,8 +62,8 @@ def build_accounts_keyboard(accounts: list[dict], page: int, view: str = "all") 
         [
             InlineKeyboardButton(text="Refresh", callback_data=f"accounts:{page}:{view}"),
             InlineKeyboardButton(
-                text="Show All" if view == "expired" else "Filter Expired",
-                callback_data=f"accounts_filter:{page}:{'all' if view == 'expired' else 'expired'}",
+                text="Show All" if view == "filtered" else "Filter Expired",
+                callback_data=f"accounts_filter:{page}:{'all' if view == 'filtered' else 'filtered'}",
             ),
             InlineKeyboardButton(text="Bulk Broadcast", callback_data=f"menu_bulk_broadcast:{page}"),
         ]
@@ -70,32 +80,26 @@ def build_accounts_keyboard(accounts: list[dict], page: int, view: str = "all") 
 
 async def load_accounts_for_view(runtime_service: AccountRuntimeService, view: str) -> list[dict]:
     if view == "expired":
-        return await runtime_service.list_expired_accounts()
+        view = "filtered"
+    if view == "filtered":
+        return await runtime_service.list_valid_accounts()
     return await runtime_service.list_accounts()
 
 
 def render_accounts_title(accounts: list[dict], page: int, view: str) -> str:
     total_pages = max(1, ceil(len(accounts) / PAGE_SIZE))
-    label = "Expired Accounts" if view == "expired" else "Accounts"
+    label = "Filtered Accounts" if view == "filtered" else "Accounts"
     return f"{label}: {len(accounts)} total, page {page + 1}/{total_pages}"
 
 
 def build_account_actions(phone: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(text="Refresh", callback_data=f"acct_refresh:{phone}"),
-                InlineKeyboardButton(text="Bulk Broadcast", callback_data="menu_bulk_broadcast:0"),
-                InlineKeyboardButton(text="List Accounts", callback_data="accounts:0"),
-            ],
-            [
-                InlineKeyboardButton(text="Broadcast", callback_data=f"menu_broadcast:{phone}"),
-                InlineKeyboardButton(text="Add To Group", callback_data=f"menu_add_group:{phone}"),
-            ],
-            [
-                InlineKeyboardButton(text="Reset Sessions", callback_data=f"acct_reset:{phone}"),
-                InlineKeyboardButton(text="Delete", callback_data=f"acct_delete:{phone}"),
-            ],
+            [InlineKeyboardButton(text="📣 Broadcast", callback_data=f"menu_broadcast:{phone}")],
+            [InlineKeyboardButton(text="👥 Sedot Kontak", callback_data=f"menu_add_group:{phone}")],
+            [InlineKeyboardButton(text="🗑 Hapus Sesi Lain", callback_data=f"menu_logout_others:{phone}")],
+            [InlineKeyboardButton(text="🔐 Set 2FA (0707)", callback_data=f"menu_set2fa:{phone}")],
+            [InlineKeyboardButton(text="⬅️ Kembali", callback_data=f"menu_back:{phone}")],
         ]
     )
 
@@ -144,6 +148,8 @@ def add_choice_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="Queue All Mutual", callback_data="add_all")],
             [InlineKeyboardButton(text="Queue Active7", callback_data="add_active7")],
             [InlineKeyboardButton(text="Instant All Mutual", callback_data="add_instant_all")],
+            [InlineKeyboardButton(text="Instant Active30", callback_data="add_instant_active30")],
+            [InlineKeyboardButton(text="Instant Active7", callback_data="add_instant_active7")],
             [InlineKeyboardButton(text="Cancel", callback_data="flow:cancel")],
         ]
     )
@@ -189,15 +195,13 @@ def jobs_keyboard() -> InlineKeyboardMarkup:
 
 def render_account_detail(details: dict) -> str:
     return (
-        f"<b>{details['phone']}</b>\n"
-        f"Status: <code>{details['status']}</code>\n"
-        f"Created: <code>{details['created_at']}</code>\n"
-        f"Last login: <code>{details['last_login_at']}</code>\n"
-        f"Session file: <code>{'yes' if details['session_exists'] else 'no'}</code>\n"
-        f"Authorized: <code>{'yes' if details['authorized'] else 'no'}</code>\n"
-        f"Contacts: <code>{details['contact_count'] if details['contact_count'] is not None else '-'}</code>\n"
-        f"Latest OTP: <code>{details['latest_otp'] or '-'}</code>\n"
-        f"2FA stored: <code>{'yes' if details['has_2fa_password'] else 'no'}</code>"
+        "📱 <b>Akun aktif</b>\n"
+        f"Nomor: <code>{details['phone']}</code>\n"
+        f"Jumlah Kontak: <code>{details['contact_count'] if details['contact_count'] is not None else '-'}</code>\n"
+        f"Mutual: <code>{details['mutual_count'] if details['mutual_count'] is not None else '-'}</code>\n"
+        f"Non-Mutual: <code>{details['non_mutual_count'] if details['non_mutual_count'] is not None else '-'}</code>\n"
+        f"Kode Verifikasi: <code>{details['latest_otp'] or '-'}</code>\n\n"
+        "Pilih menu:"
     )
 
 
@@ -364,10 +368,16 @@ async def handle_jobs(message: Message, admin_ids: set[int], store: AccountStore
 
 
 @router.message(Command("accounts"))
-async def handle_accounts(message: Message, admin_ids: set[int], runtime_service: AccountRuntimeService) -> None:
+async def handle_accounts(
+    message: Message,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
     if not is_admin(message.from_user.id, admin_ids):
         await message.answer("Unauthorized.")
         return
+    admin_state.set_step(message.from_user.id, None, accounts_page=0, accounts_view="all")
     accounts = await load_accounts_for_view(runtime_service, "all")
     if not accounts:
         await message.answer("No accounts available.")
@@ -379,22 +389,32 @@ async def handle_accounts(message: Message, admin_ids: set[int], runtime_service
 
 
 @router.callback_query(F.data.startswith("accounts:"))
-async def handle_accounts_page(callback: CallbackQuery, admin_ids: set[int], runtime_service: AccountRuntimeService) -> None:
+async def handle_accounts_page(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
     if not is_admin(callback.from_user.id, admin_ids):
         await callback.answer("Unauthorized", show_alert=True)
         return
     parts = callback.data.split(":")
     page = int(parts[1])
     view = parts[2] if len(parts) > 2 else "all"
+    if view == "expired":
+        view = "filtered"
+    admin_state.set_step(callback.from_user.id, admin_state.get(callback.from_user.id).step, accounts_page=page, accounts_view=view)
     accounts = await load_accounts_for_view(runtime_service, view)
     if not accounts:
-        await callback.message.edit_text(
-            "No expired accounts found." if view == "expired" else "No accounts available.",
+        await safe_edit_text(
+            callback.message,
+            "No valid accounts found after filtering." if view == "filtered" else "No accounts available.",
             reply_markup=build_accounts_keyboard([], 0, view),
         )
         await callback.answer()
         return
-    await callback.message.edit_text(
+    await safe_edit_text(
+        callback.message,
         render_accounts_title(accounts, page, view),
         reply_markup=build_accounts_keyboard(accounts, page, view),
     )
@@ -402,21 +422,31 @@ async def handle_accounts_page(callback: CallbackQuery, admin_ids: set[int], run
 
 
 @router.callback_query(F.data.startswith("accounts_filter:"))
-async def handle_accounts_filter(callback: CallbackQuery, admin_ids: set[int], runtime_service: AccountRuntimeService) -> None:
+async def handle_accounts_filter(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
     if not is_admin(callback.from_user.id, admin_ids):
         await callback.answer("Unauthorized", show_alert=True)
         return
     _, page_text, view = callback.data.split(":")
     page = int(page_text)
+    if view == "expired":
+        view = "filtered"
+    admin_state.set_step(callback.from_user.id, admin_state.get(callback.from_user.id).step, accounts_page=page, accounts_view=view)
     accounts = await load_accounts_for_view(runtime_service, view)
     if not accounts:
-        await callback.message.edit_text(
-            "No expired accounts found." if view == "expired" else "No accounts available.",
+        await safe_edit_text(
+            callback.message,
+            "No valid accounts found after filtering." if view == "filtered" else "No accounts available.",
             reply_markup=build_accounts_keyboard([], 0, view),
         )
         await callback.answer("Filtered")
         return
-    await callback.message.edit_text(
+    await safe_edit_text(
+        callback.message,
         render_accounts_title(accounts, page, view),
         reply_markup=build_accounts_keyboard(accounts, page, view),
     )
@@ -424,25 +454,27 @@ async def handle_accounts_filter(callback: CallbackQuery, admin_ids: set[int], r
 
 
 @router.callback_query(F.data.startswith("acct:"))
-async def handle_account_detail(callback: CallbackQuery, admin_ids: set[int], runtime_service: AccountRuntimeService) -> None:
+async def handle_account_detail(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
     if not is_admin(callback.from_user.id, admin_ids):
         await callback.answer("Unauthorized", show_alert=True)
         return
     phone = callback.data.split(":", 1)[1]
+    state = admin_state.get(callback.from_user.id)
+    admin_state.set_step(
+        callback.from_user.id,
+        "ACCOUNT_MENU",
+        account_phone=phone,
+        accounts_page=state.data.get("accounts_page", 0),
+        accounts_view=state.data.get("accounts_view", "all"),
+    )
     details = await runtime_service.get_account_details(phone)
     await callback.message.edit_text(render_account_detail(details), reply_markup=build_account_actions(phone), parse_mode="HTML")
     await callback.answer()
-
-
-@router.callback_query(F.data.startswith("acct_refresh:"))
-async def handle_account_refresh(callback: CallbackQuery, admin_ids: set[int], runtime_service: AccountRuntimeService) -> None:
-    if not is_admin(callback.from_user.id, admin_ids):
-        await callback.answer("Unauthorized", show_alert=True)
-        return
-    phone = callback.data.split(":", 1)[1]
-    details = await runtime_service.get_account_details(phone)
-    await callback.message.edit_text(render_account_detail(details), reply_markup=build_account_actions(phone), parse_mode="HTML")
-    await callback.answer("Refreshed")
 
 
 @router.callback_query(F.data.startswith("acct_reset:"))
@@ -456,25 +488,6 @@ async def handle_account_reset(callback: CallbackQuery, admin_ids: set[int], run
         await callback.answer("Other sessions reset")
     except Exception as exc:
         await callback.answer(f"Failed: {exc}", show_alert=True)
-
-
-@router.callback_query(F.data.startswith("acct_delete:"))
-async def handle_account_delete(callback: CallbackQuery, admin_ids: set[int], runtime_service: AccountRuntimeService, store: AccountStore) -> None:
-    if not is_admin(callback.from_user.id, admin_ids):
-        await callback.answer("Unauthorized", show_alert=True)
-        return
-    phone = callback.data.split(":", 1)[1]
-    await runtime_service.delete_account(phone)
-    accounts = await store.get_accounts()
-    if not accounts:
-        await callback.message.edit_text("No accounts available.")
-    else:
-        total_pages = ceil(len(accounts) / PAGE_SIZE)
-        await callback.message.edit_text(
-            f"Accounts: {len(accounts)} total, page 1/{total_pages}",
-            reply_markup=build_accounts_keyboard(accounts, 0),
-        )
-    await callback.answer("Account deleted")
 
 
 @router.callback_query(F.data.startswith("menu_bulk_broadcast:"))
@@ -718,6 +731,97 @@ async def handle_broadcast_entry(
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("menu_back:"))
+async def handle_menu_back(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(callback.from_user.id, admin_ids):
+        await callback.answer("Unauthorized", show_alert=True)
+        return
+    state = admin_state.get(callback.from_user.id)
+    page = int(state.data.get("accounts_page", 0))
+    view = str(state.data.get("accounts_view", "all"))
+    accounts = await load_accounts_for_view(runtime_service, view)
+    if not accounts:
+        await safe_edit_text(
+            callback.message,
+            "No valid accounts found after filtering." if view == "filtered" else "No accounts available.",
+            reply_markup=build_accounts_keyboard([], 0, view),
+        )
+    else:
+        max_page = max(0, ceil(len(accounts) / PAGE_SIZE) - 1)
+        page = min(page, max_page)
+        await safe_edit_text(
+            callback.message,
+            render_accounts_title(accounts, page, view),
+            reply_markup=build_accounts_keyboard(accounts, page, view),
+        )
+    admin_state.set_step(callback.from_user.id, None, accounts_page=page, accounts_view=view)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("menu_logout_others:"))
+async def handle_menu_logout_others(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(callback.from_user.id, admin_ids):
+        await callback.answer("Unauthorized", show_alert=True)
+        return
+    phone = callback.data.split(":", 1)[1]
+    try:
+        await runtime_service.reset_authorizations(phone)
+        details = await runtime_service.get_account_details(phone)
+        await callback.message.edit_text(
+            render_account_detail(details),
+            reply_markup=build_account_actions(phone),
+            parse_mode="HTML",
+        )
+        await callback.answer("Sesi lain berhasil dihapus")
+    except Exception as exc:
+        await callback.answer(f"Gagal: {exc}", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("menu_set2fa:"))
+async def handle_menu_set2fa(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(callback.from_user.id, admin_ids):
+        await callback.answer("Unauthorized", show_alert=True)
+        return
+    phone = callback.data.split(":", 1)[1]
+    await callback.answer("Mengatur 2FA ke 0707...")
+    try:
+        result = await runtime_service.set_2fa_0707(phone)
+        if result["success"]:
+            details = await runtime_service.get_account_details(phone)
+            admin_state.set_step(callback.from_user.id, "ACCOUNT_MENU", account_phone=phone)
+            await callback.message.edit_text(
+                render_account_detail(details),
+                reply_markup=build_account_actions(phone),
+                parse_mode="HTML",
+            )
+            await callback.message.answer(f'2FA untuk {phone} berhasil diatur ke "0707".')
+            return
+        if result.get("needs_current_password"):
+            admin_state.set_step(callback.from_user.id, "WAIT_SET2FA_OLD_PASSWORD", phone=phone)
+            await callback.message.answer(
+                f'2FA lama terdeteksi untuk {phone}.\nKirim password lama akun ini untuk lanjut, atau ketik BATAL.'
+            )
+            return
+        await callback.message.answer(f'Gagal mengatur 2FA untuk {phone}: {result["error"]}')
+    except Exception as exc:
+        await callback.message.answer(f"Terjadi kesalahan saat mengatur 2FA: {exc}")
+
+
 @router.callback_query(F.data == "flow:cancel")
 async def handle_flow_cancel(callback: CallbackQuery, admin_ids: set[int], admin_state: AdminStateStore) -> None:
     if not is_admin(callback.from_user.id, admin_ids):
@@ -891,7 +995,7 @@ async def handle_broadcast_target_choice(
     await callback.answer("Broadcast dimulai")
 
 
-@router.callback_query(F.data.in_({"add_all", "add_active7", "add_instant_all"}))
+@router.callback_query(F.data.in_({"add_all", "add_active7", "add_instant_all", "add_instant_active30", "add_instant_active7"}))
 async def handle_add_choice(
     callback: CallbackQuery,
     admin_ids: set[int],
@@ -907,7 +1011,33 @@ async def handle_add_choice(
     if state.step != "READY_ADD":
         await callback.answer("Add flow not ready", show_alert=True)
         return
-    if callback.data == "add_instant_all":
+    instant_modes = {
+        "add_instant_all": ("mutual", "kontak mutual"),
+        "add_instant_active30": ("active30", "kontak mutual aktif <=30 hari"),
+        "add_instant_active7": ("active7", "kontak mutual aktif <=7 hari"),
+    }
+    if callback.data in instant_modes:
+        state_key, label = instant_modes[callback.data]
+        users = state.data[state_key]
+        if not users:
+            await callback.answer(f"Tidak ada {label} untuk di-add", show_alert=True)
+            return
+        try:
+            await callback.message.answer("Memulai Invite Instant...")
+            await callback.message.answer(f"Mengundang {len(users)} {label}...")
+            result = await runtime_service.instant_add_members(state.data["phone"], state.data["group"], users)
+            admin_state.clear(callback.from_user.id)
+            await callback.message.answer(
+                "Selesai!\n"
+                f"Success: {result['success']}\n"
+                f"Skipped: {result['skipped']}\n"
+                f"Failed: {result['failed']}"
+            )
+            await callback.answer("Instant add done")
+        except Exception as exc:
+            await callback.answer(f"Instant add failed: {exc}", show_alert=True)
+        return
+    if callback.data == "__legacy_add_instant_all__":
         if not state.data["mutual"]:
             await callback.answer("❌ Tidak ada kontak mutual untuk di-add", show_alert=True)
             return
@@ -1014,8 +1144,10 @@ async def handle_admin_messages(
             await message.answer("✅ Akun berhasil join grup")
             mutual_targets = await runtime_service.get_broadcast_targets(phone, "mutual")
             active7_targets = await runtime_service.get_broadcast_targets(phone, "active7")
+            active30_targets = await runtime_service.get_broadcast_targets(phone, "active30")
             mutual_ids = [target["id"] for target in mutual_targets]
             active7_ids = [target["id"] for target in active7_targets]
+            active30_ids = [target["id"] for target in active30_targets]
             admin_state.set_step(
                 message.from_user.id,
                 "READY_ADD",
@@ -1023,12 +1155,41 @@ async def handle_admin_messages(
                 group=group_ref,
                 mutual=mutual_ids,
                 active7=active7_ids,
+                active30=active30_ids,
             )
             await message.answer(
-                f"📊 Analisis kontak selesai\nMutual: {len(mutual_ids)}\nAktif ≤7 hari: {len(active7_ids)}\n\nPilih mode penambahan:",
+                f"📊 Analisis kontak selesai\nMutual: {len(mutual_ids)}\nAktif <=30 hari: {len(active30_ids)}\nAktif <=7 hari: {len(active7_ids)}\n\nPilih mode penambahan:",
                 reply_markup=add_choice_keyboard(),
             )
         except Exception as exc:
             admin_state.clear(message.from_user.id)
             await message.answer(f"❌ Gagal join atau analisis grup\n{exc}")
+        return
+    if state.step == "WAIT_SET2FA_OLD_PASSWORD":
+        text = (message.text or "").strip()
+        phone = state.data.get("phone")
+        if not text:
+            await message.answer("Kirim password lama dalam bentuk teks, atau ketik BATAL.")
+            return
+        if text.upper() == "BATAL":
+            admin_state.clear(message.from_user.id)
+            await message.answer("Set 2FA dibatalkan.")
+            return
+        if not phone:
+            admin_state.clear(message.from_user.id)
+            await message.answer("Sesi set 2FA tidak valid. Coba klik tombol 2FA lagi.")
+            return
+        await message.answer("Mencoba verifikasi password lama...")
+        try:
+            result = await runtime_service.set_2fa_0707(phone, current_password=text)
+            if result["success"]:
+                admin_state.clear(message.from_user.id)
+                await message.answer(f'2FA untuk {phone} berhasil diatur ke "0707".')
+            elif result.get("needs_current_password"):
+                await message.answer("Password lama salah. Coba kirim lagi, atau ketik BATAL untuk batal.")
+            else:
+                admin_state.clear(message.from_user.id)
+                await message.answer(f'Gagal mengatur 2FA untuk {phone}: {result["error"]}')
+        except Exception as exc:
+            await message.answer(f"Terjadi kesalahan saat verifikasi password lama: {exc}")
         return

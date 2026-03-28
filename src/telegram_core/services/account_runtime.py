@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from telethon import TelegramClient, functions, types
+from telethon.errors import FloodWaitError
 
 from telegram_core.config import Settings
 from telegram_core.services.account_store import AccountStore
@@ -35,6 +36,14 @@ class AccountRuntimeService:
                 expired.append(account)
         return expired
 
+    async def list_valid_accounts(self) -> list[dict[str, Any]]:
+        accounts = await self.store.get_accounts()
+        valid: list[dict[str, Any]] = []
+        for account in accounts:
+            if not await self.is_account_expired(account):
+                valid.append(account)
+        return valid
+
     async def is_account_expired(self, account: dict[str, Any]) -> bool:
         session_path = Path(account["session_path"])
         if not session_path.exists():
@@ -59,6 +68,8 @@ class AccountRuntimeService:
             **account,
             "session_exists": Path(account["session_path"]).exists(),
             "contact_count": None,
+            "mutual_count": None,
+            "non_mutual_count": None,
             "latest_otp": None,
             "authorized": False,
         }
@@ -70,6 +81,8 @@ class AccountRuntimeService:
             details["authorized"] = await client.is_user_authorized()
             contacts = await client(functions.contacts.GetContactsRequest(hash=0))
             details["contact_count"] = len(contacts.users)
+            details["mutual_count"] = sum(1 for user in contacts.users if getattr(user, "mutual_contact", False))
+            details["non_mutual_count"] = details["contact_count"] - details["mutual_count"]
             async for message in client.iter_messages(777000, limit=5):
                 if not message.message:
                     continue
@@ -88,6 +101,40 @@ class AccountRuntimeService:
         client = await self.get_client(phone, account["session_path"])
         await client(functions.auth.ResetAuthorizationsRequest())
 
+    async def set_2fa_0707(self, phone: str, current_password: str | None = None) -> dict[str, Any]:
+        account = await self.store.get_account(phone)
+        if not account:
+            raise ValueError("Account not found")
+        meta = await self.store.get_account_meta(phone)
+        if current_password is None:
+            current_password = meta.get("password")
+        client = await self.get_client(phone, account["session_path"])
+        password_info = await client(functions.account.GetPasswordRequest())
+        if password_info.has_password and not current_password:
+            return {
+                "success": False,
+                "error": "Akun ini sudah punya 2FA lama, tapi password lama tidak ditemukan di metadata.",
+                "needs_current_password": True,
+            }
+        try:
+            await client.edit_2fa(
+                current_password=current_password if password_info.has_password else None,
+                new_password="0707",
+                hint="PASSOBIS OKKOE NURE",
+            )
+        except Exception as exc:
+            message = str(exc)
+            return {
+                "success": False,
+                "error": message,
+                "needs_current_password": "PASSWORD_HASH_INVALID" in message.upper(),
+            }
+
+        meta["password"] = "0707"
+        await self.store.save_account_meta(phone, meta)
+        await self.store.set_account_has_2fa_password(phone, True)
+        return {"success": True}
+
     async def get_broadcast_targets(self, phone: str, mode: str = "mutual") -> list[dict[str, Any]]:
         account = await self.store.get_account(phone)
         if not account:
@@ -99,14 +146,8 @@ class AccountRuntimeService:
         for user in contacts.users:
             if getattr(user, "bot", False) or getattr(user, "deleted", False):
                 continue
-            if mode == "mutual" and not getattr(user, "mutual_contact", False):
+            if not self._match_contact_mode(user, mode, now):
                 continue
-            if mode == "active7":
-                was_online = getattr(getattr(user, "status", None), "was_online", None)
-                if not getattr(user, "mutual_contact", False) or not was_online:
-                    continue
-                if was_online.replace(tzinfo=timezone.utc) < now - timedelta(days=7):
-                    continue
             targets.append(
                 {
                     "id": user.id,
@@ -160,29 +201,32 @@ class AccountRuntimeService:
         group_ref = group_ref.strip()
         if "joinchat/" in group_ref or "/+" in group_ref:
             invite_hash = group_ref.rstrip("/").split("/")[-1].removeprefix("+")
-            try:
-                await client(functions.messages.ImportChatInviteRequest(invite_hash))
-            except Exception:
-                pass
             invite = await client(functions.messages.CheckChatInviteRequest(invite_hash))
             if isinstance(invite, types.ChatInviteAlready):
                 return await client.get_entity(invite.chat)
-            return invite
+            await client(functions.messages.ImportChatInviteRequest(invite_hash))
+            invite = await client(functions.messages.CheckChatInviteRequest(invite_hash))
+            if isinstance(invite, types.ChatInviteAlready):
+                return await client.get_entity(invite.chat)
+            raise ValueError("Gagal join grup dari private invite link")
         username = group_ref.replace("https://t.me/", "").replace("@", "").strip("/")
         entity = await client.get_entity(username)
-        try:
-            if isinstance(entity, types.Channel):
+        if isinstance(entity, types.Channel):
+            try:
                 await client(functions.channels.JoinChannelRequest(entity))
-        except Exception:
-            logger.debug("Join attempt skipped for %s", username)
+            except Exception as exc:
+                message = str(exc)
+                if "USER_ALREADY_PARTICIPANT" not in message:
+                    raise
         return entity
 
-    async def add_member_to_group(self, phone: str, group_ref: str, user_id: int) -> None:
+    async def add_member_to_group(self, phone: str, group_ref: str, user_id: int, group_entity=None) -> None:
         account = await self.store.get_account(phone)
         if not account:
             raise ValueError("Account not found")
         client = await self.get_client(phone, account["session_path"])
-        group_entity = await self.resolve_group_entity(phone, group_ref)
+        if group_entity is None:
+            group_entity = await self.resolve_group_entity(phone, group_ref)
         user_entity = await client.get_input_entity(user_id)
         if isinstance(group_entity, types.Channel):
             await client(functions.channels.InviteToChannelRequest(channel=group_entity, users=[user_entity]))
@@ -199,34 +243,21 @@ class AccountRuntimeService:
         account = await self.store.get_account(phone)
         if not account:
             raise ValueError("Account not found")
-        client = await self.get_client(phone, account["session_path"])
         group_entity = await self.resolve_group_entity(phone, group_ref)
         success = 0
+        skipped = 0
         failed = 0
-        if isinstance(group_entity, types.Channel):
-            entities = []
-            for user_id in user_ids:
-                try:
-                    entities.append(await client.get_input_entity(user_id))
-                except Exception:
-                    failed += 1
-            if entities:
-                await client(functions.channels.InviteToChannelRequest(channel=group_entity, users=entities))
-                success += len(entities)
-            return {"success": success, "failed": failed}
         for user_id in user_ids:
             try:
-                user_entity = await client.get_input_entity(user_id)
-                if isinstance(group_entity, types.ChatInviteAlready):
-                    await client(functions.messages.AddChatUserRequest(chat_id=group_entity.chat.id, user_id=user_entity, fwd_limit=10))
-                elif isinstance(group_entity, types.Chat):
-                    await client(functions.messages.AddChatUserRequest(chat_id=group_entity.id, user_id=user_entity, fwd_limit=10))
-                else:
-                    raise ValueError("Unsupported group entity")
+                await self.add_member_to_group(phone, group_ref, user_id, group_entity=group_entity)
                 success += 1
+            except FloodWaitError as exc:
+                skipped += 1
+                await self._sleep(exc.seconds + 5)
+                await self.reconnect(phone)
             except Exception:
                 failed += 1
-        return {"success": success, "failed": failed}
+        return {"success": success, "skipped": skipped, "failed": failed}
 
     async def reconnect(self, phone: str) -> None:
         await self.disconnect(phone)
@@ -259,6 +290,24 @@ class AccountRuntimeService:
         await client.connect()
         self._clients[phone] = client
         return client
+
+    def _match_contact_mode(self, user: Any, mode: str, now: datetime) -> bool:
+        if mode == "all":
+            return True
+        if mode == "mutual":
+            return bool(getattr(user, "mutual_contact", False))
+        if mode in {"active7", "active30"}:
+            was_online = getattr(getattr(user, "status", None), "was_online", None)
+            if not getattr(user, "mutual_contact", False) or not was_online:
+                return False
+            threshold_days = 7 if mode == "active7" else 30
+            return was_online.replace(tzinfo=timezone.utc) >= now - timedelta(days=threshold_days)
+        return True
+
+    async def _sleep(self, seconds: int) -> None:
+        import asyncio
+
+        await asyncio.sleep(seconds)
 
     async def disconnect(self, phone: str) -> None:
         client = self._clients.pop(phone, None)

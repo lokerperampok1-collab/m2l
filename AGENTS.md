@@ -19,6 +19,7 @@ Owns:
 - `src/telegram_core/api/auth.py`
 - `src/telegram_core/web/routes.py`
 - `src/telegram_core/services/telegram_auth.py`
+- `src/telegram_core/config.py`
 - login templates under `src/telegram_core/templates/`
 
 Responsibilities:
@@ -29,6 +30,8 @@ Responsibilities:
 - auth-related error propagation
 - bounded OTP retry handling and lockout/reset behavior per active session
 - automatic web OTP restart flow after retry exhaustion
+- persistence of verified 2FA passwords into account metadata for downstream legacy-compatible actions
+- env-loading behavior for auth/web startup
 
 Expected outputs:
 
@@ -36,6 +39,19 @@ Expected outputs:
 - shared auth service changes
 - UI changes for login flow
 - auth regression tests
+
+### `test-hardening`
+
+Owns:
+
+- `tests/`
+
+Responsibilities:
+
+- teardown stability
+- async resource cleanup
+- warning-free test runs where feasible
+- regression coverage for env loading and startup behavior
 
 ### `telethon-runtime`
 
@@ -53,6 +69,11 @@ Responsibilities:
 - delete account
 - expired-session detection
 - future join-group and add-member logic
+- contact-mode filtering for mutual, active7, and active30
+- instant add FloodWait continuation semantics
+- instant add group-entity reuse so join/import is not repeated per user
+- strict group-join gating so operator flows do not continue before join actually succeeds
+- legacy-compatible 2FA reset-to-0707 flow and password metadata usage
 
 Expected outputs:
 
@@ -80,7 +101,13 @@ Responsibilities:
 - add-members progress/detail parity with `_ref`
 - account-detail action layout consistency
 - account-list refresh visibility consistency
-- account-list expired-filter behavior
+- account-list valid-only filter behavior when expired sessions are excluded
+- `_ref`-style account-detail menu parity
+- durable detail-menu callback context across restarts/messages
+- safe bot message refresh behavior for unchanged content
+- add-members wizard target-pool analysis for mutual, active30, and active7
+- instant add mode wiring and operator summaries
+- account-menu 2FA action and manual old-password operator flow
 
 Expected outputs:
 

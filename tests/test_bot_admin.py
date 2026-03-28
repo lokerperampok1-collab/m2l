@@ -8,9 +8,11 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from telegram_core.bot.handlers.start import (
+    add_choice_keyboard,
     build_account_actions,
     build_accounts_keyboard,
     parse_account_range,
+    render_account_detail,
     render_add_members_progress,
     render_bulk_progress,
     render_jobs_summary,
@@ -81,10 +83,13 @@ def test_render_add_members_progress_matches_expected_shape():
     assert "Current: <code>12345</code>" in text
 
 
-def test_build_account_actions_keeps_navigation_on_top_row():
+def test_build_account_actions_matches_ref_menu():
     keyboard = build_account_actions("+1001")
-    first_row = keyboard.inline_keyboard[0]
-    assert [button.text for button in first_row] == ["Refresh", "Bulk Broadcast", "List Accounts"]
+    assert [button.text for button in keyboard.inline_keyboard[0]] == ["📣 Broadcast"]
+    assert [button.text for button in keyboard.inline_keyboard[1]] == ["👥 Sedot Kontak"]
+    assert [button.text for button in keyboard.inline_keyboard[2]] == ["🗑 Hapus Sesi Lain"]
+    assert [button.text for button in keyboard.inline_keyboard[3]] == ["🔐 Set 2FA (0707)"]
+    assert [button.text for button in keyboard.inline_keyboard[4]] == ["⬅️ Kembali"]
 
 
 def test_build_accounts_keyboard_always_shows_refresh():
@@ -93,7 +98,50 @@ def test_build_accounts_keyboard_always_shows_refresh():
     assert [button.text for button in first_action_row] == ["Refresh", "Filter Expired", "Bulk Broadcast"]
 
 
-def test_build_accounts_keyboard_shows_show_all_in_expired_mode():
-    keyboard = build_accounts_keyboard([{"phone": "+1001"}], 0, "expired")
+def test_build_account_actions_callbacks_keep_phone_context():
+    keyboard = build_account_actions("+1001")
+    assert keyboard.inline_keyboard[0][0].callback_data == "menu_broadcast:+1001"
+    assert keyboard.inline_keyboard[1][0].callback_data == "menu_add_group:+1001"
+    assert keyboard.inline_keyboard[2][0].callback_data == "menu_logout_others:+1001"
+    assert keyboard.inline_keyboard[3][0].callback_data == "menu_set2fa:+1001"
+    assert keyboard.inline_keyboard[4][0].callback_data == "menu_back:+1001"
+
+
+def test_build_accounts_keyboard_shows_show_all_in_filtered_mode():
+    keyboard = build_accounts_keyboard([{"phone": "+1001"}], 0, "filtered")
     first_action_row = keyboard.inline_keyboard[1]
     assert [button.text for button in first_action_row] == ["Refresh", "Show All", "Bulk Broadcast"]
+
+
+def test_add_choice_keyboard_includes_new_instant_modes():
+    keyboard = add_choice_keyboard()
+    rows = [[button.text for button in row] for row in keyboard.inline_keyboard]
+    assert rows == [
+        ["Queue All Mutual"],
+        ["Queue Active7"],
+        ["Instant All Mutual"],
+        ["Instant Active30"],
+        ["Instant Active7"],
+        ["Cancel"],
+    ]
+
+
+def test_render_account_detail_matches_operator_style():
+    text = render_account_detail(
+        {
+            "phone": "+1001",
+            "contact_count": 100,
+            "mutual_count": 40,
+            "non_mutual_count": 60,
+            "latest_otp": "12345",
+        }
+    )
+    assert "Akun aktif" in text
+    assert "Nomor: <code>+1001</code>" in text
+    assert "Jumlah Kontak: <code>100</code>" in text
+    assert "Mutual: <code>40</code>" in text
+    assert "Non-Mutual: <code>60</code>" in text
+    assert "Kode Verifikasi: <code>12345</code>" in text
+    assert "Pilih menu:" in text
+    assert "Created:" not in text
+    assert "Authorized:" not in text
