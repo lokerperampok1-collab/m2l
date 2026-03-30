@@ -18,6 +18,7 @@ FLOOD_WAIT_PATTERN = re.compile(r"wait of (\d+)", re.IGNORECASE)
 class AddMembersService:
     AUTO_ADD_KEY = "auto_add_group"
     AUTO_BROADCAST_KEY = "auto_broadcast_payload"
+    AUTO_ADD_MODES = {"mutual", "active7", "active30"}
 
     def __init__(self, store: AccountStore, runtime_service: AccountRuntimeService, locks: AccountLockManager) -> None:
         self.store = store
@@ -30,14 +31,41 @@ class AddMembersService:
     async def get_auto_add_config(self) -> dict[str, Any] | None:
         return await self.store.get_app_setting(self.AUTO_ADD_KEY)
 
-    async def set_auto_add_config(self, group_ref: str, updated_by: int) -> dict[str, Any]:
+    @classmethod
+    def normalize_auto_add_mode(cls, mode: str | None) -> str:
+        if mode in cls.AUTO_ADD_MODES:
+            return str(mode)
+        return "mutual"
+
+    @classmethod
+    def describe_auto_add_mode(cls, mode: str | None) -> str:
+        labels = {
+            "mutual": "semua mutual",
+            "active7": "mutual 7hari",
+            "active30": "mutual 30hari",
+        }
+        return labels[cls.normalize_auto_add_mode(mode)]
+
+    async def set_auto_add_config(self, group_ref: str, updated_by: int, target_mode: str | None = None) -> dict[str, Any]:
         existing = await self.get_auto_add_config() or {}
         config = {
             "group_ref": group_ref,
             "updated_by": updated_by,
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "enabled": bool(existing.get("enabled", False)),
+            "target_mode": self.normalize_auto_add_mode(target_mode or existing.get("target_mode")),
         }
+        await self.store.save_app_setting(self.AUTO_ADD_KEY, config)
+        return config
+
+    async def set_auto_add_target_mode(self, target_mode: str, updated_by: int) -> dict[str, Any] | None:
+        config = await self.get_auto_add_config()
+        if not config:
+            return None
+        config = dict(config)
+        config["target_mode"] = self.normalize_auto_add_mode(target_mode)
+        config["updated_by"] = updated_by
+        config["updated_at"] = datetime.now(timezone.utc).isoformat()
         await self.store.save_app_setting(self.AUTO_ADD_KEY, config)
         return config
 
@@ -80,8 +108,10 @@ class AddMembersService:
             return {"status": "skipped", "reason": "fitur nonaktif"}
 
         group_ref = str(config["group_ref"]).strip()
+        target_mode = self.normalize_auto_add_mode(config.get("target_mode"))
+        target_label = self.describe_auto_add_mode(target_mode)
         await self.runtime_service.resolve_group_entity(phone, group_ref)
-        targets = await self.runtime_service.get_broadcast_targets(phone, "mutual")
+        targets = await self.runtime_service.get_broadcast_targets(phone, target_mode)
         user_ids = [target["id"] for target in targets]
         total = len(user_ids)
 
@@ -91,6 +121,8 @@ class AddMembersService:
                 "status": "success",
                 "mode": "instant",
                 "group": group_ref,
+                "target_mode": target_mode,
+                "target_label": target_label,
                 "summary": {
                     "total": total,
                     "success": result["success"],
@@ -106,6 +138,8 @@ class AddMembersService:
             "group": group_ref,
             "job_id": job_id,
             "total": total,
+            "target_mode": target_mode,
+            "target_label": target_label,
         }
 
     async def process_job(self, payload: dict[str, Any]) -> None:

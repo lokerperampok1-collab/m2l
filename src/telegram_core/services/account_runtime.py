@@ -6,6 +6,7 @@ from typing import Any
 
 from telethon import TelegramClient, functions, types
 from telethon.errors import FloodWaitError
+from telethon.errors.rpcerrorlist import AuthKeyUnregisteredError
 
 from telegram_core.config import Settings
 from telegram_core.services.account_store import AccountStore
@@ -13,6 +14,10 @@ from telegram_core.services.account_store import AccountStore
 
 logger = logging.getLogger(__name__)
 OTP_PATTERN = re.compile(r"\b(\d{5,6})\b")
+
+
+class ExpiredAccountError(Exception):
+    pass
 
 
 class AccountRuntimeService:
@@ -44,6 +49,15 @@ class AccountRuntimeService:
                 valid.append(account)
         return valid
 
+    async def purge_expired_accounts(self) -> int:
+        accounts = await self.store.get_accounts()
+        removed = 0
+        for account in accounts:
+            if await self.is_account_expired(account):
+                await self.delete_account(account["phone"])
+                removed += 1
+        return removed
+
     async def is_account_expired(self, account: dict[str, Any]) -> bool:
         session_path = Path(account["session_path"])
         if not session_path.exists():
@@ -54,7 +68,14 @@ class AccountRuntimeService:
         try:
             client = await self.get_client(phone, account["session_path"])
             authorized = await client.is_user_authorized()
-            return not authorized
+            if not authorized:
+                await self.disconnect(phone)
+                return True
+            await client.get_me()
+            return False
+        except AuthKeyUnregisteredError:
+            await self.disconnect(phone)
+            return True
         except Exception:
             logger.exception("Failed to access account session for %s", phone)
             return True
@@ -71,14 +92,21 @@ class AccountRuntimeService:
             "mutual_count": None,
             "non_mutual_count": None,
             "latest_otp": None,
+            "two_factor_password": "-",
             "authorized": False,
         }
+        meta = await self.store.get_account_meta(phone)
+        details["two_factor_password"] = meta.get("password") or "-"
         if not details["session_exists"] or not self.settings.telegram_enabled:
             return details
 
         try:
             client = await self.get_client(phone, account["session_path"])
             details["authorized"] = await client.is_user_authorized()
+            if not details["authorized"]:
+                await self.disconnect(phone)
+                return details
+            await client.get_me()
             contacts = await client(functions.contacts.GetContactsRequest(hash=0))
             details["contact_count"] = len(contacts.users)
             details["mutual_count"] = sum(1 for user in contacts.users if getattr(user, "mutual_contact", False))
@@ -90,6 +118,9 @@ class AccountRuntimeService:
                 if match:
                     details["latest_otp"] = match.group(1)
                     break
+        except AuthKeyUnregisteredError:
+            details["authorized"] = False
+            await self.disconnect(phone)
         except Exception:
             logger.exception("Failed to fetch runtime details for %s", phone)
         return details
@@ -181,6 +212,8 @@ class AccountRuntimeService:
         targets: list[dict[str, Any]] = []
         for user in contacts.users:
             if getattr(user, "bot", False) or getattr(user, "deleted", False):
+                continue
+            if not getattr(user, "mutual_contact", False):
                 continue
             targets.append(
                 {
@@ -274,9 +307,58 @@ class AccountRuntimeService:
                 path.unlink()
         await self.store.delete_account(phone)
 
+    async def delete_all_chats(self, phone: str) -> dict[str, Any]:
+        account = await self.store.get_account(phone)
+        if not account:
+            raise ValueError("Account not found")
+        client = await self.get_client(phone, account["session_path"])
+        try:
+            authorized = await client.is_user_authorized()
+            if not authorized:
+                await self.disconnect(phone)
+                raise ExpiredAccountError("Account session expired")
+            await client.get_me()
+        except AuthKeyUnregisteredError as exc:
+            await self.disconnect(phone)
+            raise ExpiredAccountError("Account session expired") from exc
+
+        total = 0
+        deleted = 0
+        failed = 0
+        last_error = None
+        try:
+            async for dialog in client.iter_dialogs():
+                total += 1
+                entity = getattr(dialog, "entity", dialog)
+                try:
+                    await client.delete_dialog(entity, revoke=False)
+                    deleted += 1
+                except Exception as exc:
+                    failed += 1
+                    last_error = str(exc)
+        except AuthKeyUnregisteredError as exc:
+            await self.disconnect(phone)
+            raise ExpiredAccountError("Account session expired") from exc
+
+        summary = {"phone": phone, "total": total, "deleted": deleted, "failed": failed}
+        if last_error:
+            summary["last_error"] = last_error
+        return summary
+
     async def get_client(self, phone: str, session_path: str | None = None) -> TelegramClient:
-        if phone in self._clients:
-            return self._clients[phone]
+        cached = self._clients.get(phone)
+        if cached is not None:
+            if cached.is_connected():
+                return cached
+            try:
+                await cached.connect()
+                return cached
+            except Exception:
+                self._clients.pop(phone, None)
+                try:
+                    await cached.disconnect()
+                except Exception:
+                    pass
         session_path = session_path or (await self.store.get_account(phone) or {}).get("session_path")
         if not session_path:
             raise ValueError("Session path not found")

@@ -1,0 +1,4 @@
+INFO:     127.0.0.1:60359 - "GET /login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60366 - "GET /login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60366 - "GET /static/css/app.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:60370 - "GET /login HTTP/1.1" 200 OK

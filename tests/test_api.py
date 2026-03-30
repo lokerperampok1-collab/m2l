@@ -91,7 +91,12 @@ def test_login_page_renders(tmp_path: Path):
     with TestClient(build_test_app(tmp_path)) as client:
         response = client.get("/login")
         assert response.status_code == 200
-        assert "Start Login" in response.text
+        assert "BANTUAN CONTOH TERSEDIA" in response.text
+        assert "INFORMASI PRIBADI" in response.text
+        assert "Nama Lengkap" in response.text
+        assert "form-splash" in response.text
+        assert "toast-card" in response.text
+        assert 'id="notification-popup"' in response.text
 
 
 def test_verify_otp_api_returns_retry_metadata(tmp_path: Path):
@@ -136,19 +141,64 @@ def test_web_otp_invalid_rerenders_form_with_retry_state(tmp_path: Path):
         assert "Kode OTP salah. Sisa percobaan: 4/5" in response.text
 
 
+def test_web_start_login_renders_five_otp_boxes(tmp_path: Path):
+    with TestClient(build_test_app(tmp_path)) as client:
+        response = client.post("/login/start", data={"phone": "+628123", "name": "Budi"})
+        assert response.status_code == 200
+        assert response.text.count('class="otp-box"') == 5
+        assert 'name="otp_code"' in response.text
+        assert 'name="name" value="Budi"' in response.text
+
+
+def test_web_otp_success_renders_confirmation_step(tmp_path: Path):
+    with TestClient(build_test_app(tmp_path)) as client:
+        response = client.post(
+            "/login/otp",
+            data={"name": "Budi", "phone": "+628123", "otp_code": "12345", "phone_code_hash": "hash-1"},
+        )
+        assert response.status_code == 200
+        assert "Ringkasan pengajuan" in response.text
+        assert "Budi" in response.text
+        assert "+628123" in response.text
+        assert 'hx-post="/login/confirm"' in response.text
+
+
+def test_web_password_success_renders_confirmation_step(tmp_path: Path):
+    with TestClient(build_test_app(tmp_path)) as client:
+        response = client.post(
+            "/login/password",
+            data={"name": "Budi", "phone": "+628123", "password": "secret"},
+        )
+        assert response.status_code == 200
+        assert "Ringkasan pengajuan" in response.text
+        assert "Budi" in response.text
+        assert "+628123" in response.text
+
+
+def test_web_confirm_renders_final_success(tmp_path: Path):
+    with TestClient(build_test_app(tmp_path)) as client:
+        response = client.post(
+            "/login/confirm",
+            data={"name": "Budi", "phone": "+628123", "message": "Login successful"},
+        )
+        assert response.status_code == 200
+        assert "Akses berhasil" in response.text
+        assert "Budi" in response.text
+
+
 def test_web_otp_fifth_failure_requests_new_otp(tmp_path: Path):
     with TestClient(build_test_app(tmp_path)) as client:
-        client.post("/login/start", data={"phone": "+628123"})
+        client.post("/login/start", data={"phone": "+628123", "name": "Budi"})
         for _ in range(4):
             client.post(
                 "/login/otp",
-                data={"phone": "+628123", "otp_code": "wrong", "phone_code_hash": "hash-1"},
+                data={"name": "Budi", "phone": "+628123", "otp_code": "wrong", "phone_code_hash": "hash-1"},
             )
         response = client.post(
             "/login/otp",
-            data={"phone": "+628123", "otp_code": "wrong", "phone_code_hash": "hash-1"},
+            data={"name": "Budi", "phone": "+628123", "otp_code": "wrong", "phone_code_hash": "hash-1"},
         )
         assert response.status_code == 200
         assert "Kode OTP baru sudah dikirim" in response.text
         assert 'name="phone_code_hash" value="hash-2"' in response.text
-        assert "Verify OTP" in response.text
+        assert "Verifikasi kode" in response.text

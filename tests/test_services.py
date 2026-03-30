@@ -15,7 +15,7 @@ if str(ROOT / "src") not in sys.path:
 from telegram_core.config import Settings
 from telegram_core.services.add_members import AddMembersService
 from telegram_core.services.account_locks import AccountLockManager
-from telegram_core.services.account_runtime import AccountRuntimeService
+from telegram_core.services.account_runtime import AccountRuntimeService, ExpiredAccountError
 from telegram_core.services.account_store import AccountStore
 from telegram_core.services.broadcasts import BroadcastService
 from telegram_core.services.notifications import NotificationService
@@ -319,7 +319,7 @@ async def test_verify_otp_new_account_triggers_auto_add(tmp_path: Path):
 
     assert response["status"] == "success"
     assert auto_add.calls == ["+6281"]
-    assert any("Auto-add mutual selesai" in message for message in notifications.messages)
+    assert any("Auto-add selesai" in message for message in notifications.messages)
 
 
 @pytest.mark.asyncio
@@ -339,7 +339,7 @@ async def test_verify_password_new_account_triggers_auto_add(tmp_path: Path):
 
     assert response["status"] == "success"
     assert auto_add.calls == ["+6281"]
-    assert any("Auto-add mutual queued" in message for message in notifications.messages)
+    assert any("Auto-add queued" in message for message in notifications.messages)
 
 
 @pytest.mark.asyncio
@@ -380,7 +380,7 @@ async def test_verify_otp_skips_auto_add_when_config_missing(tmp_path: Path):
 
     assert response["status"] == "success"
     assert auto_add.calls == ["+6281"]
-    assert any("Auto-add mutual di-skip" in message for message in notifications.messages)
+    assert any("Auto-add di-skip" in message for message in notifications.messages)
 
 
 @pytest.mark.asyncio
@@ -505,6 +505,114 @@ async def test_delete_account_removes_session_and_record(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_delete_all_chats_uses_delete_for_me_and_continues_on_failures(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    deleted: list[tuple[str, bool]] = []
+
+    class FakeDialog:
+        def __init__(self, name: str):
+            self.entity = name
+
+    class FakeClient:
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            return SimpleNamespace(id=1)
+
+        async def delete_dialog(self, entity, revoke=False):
+            deleted.append((entity, revoke))
+            if entity == "chat-2":
+                raise RuntimeError("DELETE_FAILED")
+
+        async def iter_dialogs(self):
+            for name in ("chat-1", "chat-2", "chat-3"):
+                yield FakeDialog(name)
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    summary = await runtime.delete_all_chats("+6281")
+
+    assert deleted == [("chat-1", False), ("chat-2", False), ("chat-3", False)]
+    assert summary["total"] == 3
+    assert summary["deleted"] == 2
+    assert summary["failed"] == 1
+    assert summary["last_error"] == "DELETE_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_delete_all_chats_raises_expired_for_unauthorized_account(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def is_user_authorized(self):
+            return False
+
+        async def disconnect(self):
+            return None
+
+        def is_connected(self):
+            return True
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+
+    with pytest.raises(ExpiredAccountError):
+        await runtime.delete_all_chats("+6281")
+
+
+@pytest.mark.asyncio
+async def test_delete_all_chats_raises_expired_for_auth_key_unregistered(tmp_path: Path):
+    from telethon.errors.rpcerrorlist import AuthKeyUnregisteredError
+
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            raise AuthKeyUnregisteredError(request=None)
+
+        async def disconnect(self):
+            return None
+
+        def is_connected(self):
+            return True
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+
+    with pytest.raises(ExpiredAccountError):
+        await runtime.delete_all_chats("+6281")
+
+
+@pytest.mark.asyncio
 async def test_list_expired_accounts_filters_inaccessible_sessions(tmp_path: Path):
     settings = build_settings(tmp_path)
     store = AccountStore(settings.database_path)
@@ -521,6 +629,9 @@ async def test_list_expired_accounts_filters_inaccessible_sessions(tmp_path: Pat
     class GoodClient:
         async def is_user_authorized(self):
             return True
+
+        async def get_me(self):
+            return SimpleNamespace(id=1)
 
     async def fake_get_client(phone: str, session_path: str | None = None):
         if phone == "+111":
@@ -551,6 +662,9 @@ async def test_list_valid_accounts_excludes_expired_sessions(tmp_path: Path):
         async def is_user_authorized(self):
             return True
 
+        async def get_me(self):
+            return SimpleNamespace(id=1)
+
     async def fake_get_client(phone: str, session_path: str | None = None):
         if phone == "+111":
             return GoodClient()
@@ -560,6 +674,209 @@ async def test_list_valid_accounts_excludes_expired_sessions(tmp_path: Path):
     valid = await runtime.list_valid_accounts()
 
     assert [account["phone"] for account in valid] == ["+111"]
+
+
+@pytest.mark.asyncio
+async def test_get_client_reconnects_cached_disconnected_client(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class CachedClient:
+        def __init__(self):
+            self.connected = False
+            self.connect_calls = 0
+
+        def is_connected(self):
+            return self.connected
+
+        async def connect(self):
+            self.connect_calls += 1
+            self.connected = True
+
+        async def disconnect(self):
+            self.connected = False
+
+    cached = CachedClient()
+    runtime._clients["+6281"] = cached
+
+    client = await runtime.get_client("+6281", str(session_path))
+
+    assert client is cached
+    assert cached.connect_calls == 1
+    assert cached.is_connected() is True
+
+
+@pytest.mark.asyncio
+async def test_get_account_details_stops_when_account_not_authorized(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def is_user_authorized(self):
+            return False
+
+        async def __call__(self, request):
+            raise AssertionError("contacts request should not run when unauthorized")
+
+        async def iter_messages(self, *args, **kwargs):
+            raise AssertionError("iter_messages should not run when unauthorized")
+            yield
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    details = await runtime.get_account_details("+6281")
+
+    assert details["authorized"] is False
+    assert details["contact_count"] is None
+    assert details["mutual_count"] is None
+    assert details["latest_otp"] is None
+
+
+@pytest.mark.asyncio
+async def test_is_account_expired_when_auth_key_is_unregistered(tmp_path: Path):
+    from telethon.errors.rpcerrorlist import AuthKeyUnregisteredError
+
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            raise AuthKeyUnregisteredError(request=None)
+
+        def is_connected(self):
+            return True
+
+        async def disconnect(self):
+            return None
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    expired = await runtime.is_account_expired({"phone": "+6281", "session_path": str(session_path)})
+
+    assert expired is True
+
+
+@pytest.mark.asyncio
+async def test_get_account_details_marks_account_unauthorized_when_auth_key_is_unregistered(tmp_path: Path):
+    from telethon.errors.rpcerrorlist import AuthKeyUnregisteredError
+
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            raise AuthKeyUnregisteredError(request=None)
+
+        def is_connected(self):
+            return True
+
+        async def disconnect(self):
+            return None
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    details = await runtime.get_account_details("+6281")
+
+    assert details["authorized"] is False
+    assert details["contact_count"] is None
+    assert details["mutual_count"] is None
+    assert details["latest_otp"] is None
+
+
+@pytest.mark.asyncio
+async def test_get_account_details_includes_saved_2fa_password(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    await store.save_account_meta("+6281", {"password": "old-secret", "source": "telethon", "has_2fa_password": True})
+    runtime = AccountRuntimeService(settings, store)
+
+    class FakeClient:
+        async def is_user_authorized(self):
+            return False
+
+        async def disconnect(self):
+            return None
+
+        def is_connected(self):
+            return False
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    details = await runtime.get_account_details("+6281")
+
+    assert details["two_factor_password"] == "old-secret"
+    assert details["authorized"] is False
+
+
+@pytest.mark.asyncio
+async def test_purge_expired_accounts_removes_dead_sessions(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    good_session = settings.sessions_dir / "good.session"
+    bad_session = settings.sessions_dir / "bad.session"
+    good_session.write_text("session")
+    bad_session.write_text("session")
+    await store.upsert_account("+111", str(good_session), "active", False)
+    await store.upsert_account("+222", str(bad_session), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    class GoodClient:
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            return SimpleNamespace(id=1)
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        if phone == "+111":
+            return GoodClient()
+        raise RuntimeError("session expired")
+
+    runtime.get_client = fake_get_client
+    removed = await runtime.purge_expired_accounts()
+    accounts = await store.get_accounts()
+
+    assert removed == 1
+    assert [account["phone"] for account in accounts] == ["+111"]
 
 
 @pytest.mark.asyncio
@@ -591,6 +908,37 @@ async def test_get_broadcast_targets_supports_active30(tmp_path: Path):
     targets = await runtime.get_broadcast_targets("+6281", "active30")
 
     assert [target["id"] for target in targets] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_get_bulk_targets_only_returns_mutual_contacts(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    session_path = settings.sessions_dir / "6281.session"
+    session_path.write_text("session")
+    await store.upsert_account("+6281", str(session_path), "active", False)
+    runtime = AccountRuntimeService(settings, store)
+
+    users = [
+        SimpleNamespace(id=1, mutual_contact=True, bot=False, deleted=False),
+        SimpleNamespace(id=2, mutual_contact=False, bot=False, deleted=False),
+        SimpleNamespace(id=3, mutual_contact=True, bot=False, deleted=False),
+        SimpleNamespace(id=4, mutual_contact=True, bot=True, deleted=False),
+        SimpleNamespace(id=5, mutual_contact=True, bot=False, deleted=True),
+    ]
+
+    class FakeClient:
+        async def __call__(self, request):
+            return SimpleNamespace(users=users)
+
+    async def fake_get_client(phone: str, session_path: str | None = None):
+        return FakeClient()
+
+    runtime.get_client = fake_get_client
+    targets = await runtime.get_bulk_targets("+6281")
+
+    assert [target["id"] for target in targets] == [1, 3]
 
 
 @pytest.mark.asyncio
@@ -807,6 +1155,24 @@ async def test_bulk_job_rejects_second_active_bulk_job(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_create_bulk_job_forces_mutual_target_mode(tmp_path: Path):
+    settings = build_settings(tmp_path)
+    store = AccountStore(settings.database_path)
+    await store.initialize([])
+    locks = AccountLockManager()
+
+    class FakeRuntime:
+        async def get_bulk_targets(self, phone: str, limit=None):
+            return []
+
+    service = BroadcastService(store, FakeRuntime(), locks, settings)
+    job_id = await service.create_bulk_job({"phones": ["+1"], "payload": {"type": "text", "text": "x", "target_mode": "all"}})
+    job = await store.get_bulk_job(job_id)
+
+    assert job["payload"]["target_mode"] == "mutual"
+
+
+@pytest.mark.asyncio
 async def test_auto_broadcast_payload_can_be_saved_and_cleared(tmp_path: Path):
     settings = build_settings(tmp_path)
     store = AccountStore(settings.database_path)
@@ -935,9 +1301,11 @@ async def test_auto_add_config_can_be_saved_and_cleared(tmp_path: Path):
     service = AddMembersService(store, FakeRuntime(), locks)
     config = await service.set_auto_add_config("@group", 1)
     assert config["group_ref"] == "@group"
+    assert config["target_mode"] == "mutual"
     stored = await service.get_auto_add_config()
     assert stored["group_ref"] == "@group"
     assert stored["enabled"] is False
+    assert stored["target_mode"] == "mutual"
     await service.clear_auto_add_config()
     assert await service.get_auto_add_config() is None
 
@@ -959,7 +1327,7 @@ async def test_run_auto_add_uses_instant_for_100_or_less(tmp_path: Path):
             return object()
 
         async def get_broadcast_targets(self, phone: str, mode: str = "mutual"):
-            assert mode == "mutual"
+            assert mode == "active7"
             return [{"id": idx} for idx in range(1, 101)]
 
         async def instant_add_members(self, phone: str, group_ref: str, user_ids: list[int]):
@@ -968,13 +1336,15 @@ async def test_run_auto_add_uses_instant_for_100_or_less(tmp_path: Path):
 
     runtime = FakeRuntime()
     service = AddMembersService(store, runtime, locks)
-    await service.set_auto_add_config("@group", 1)
+    await service.set_auto_add_config("@group", 1, "active7")
     await service.set_auto_add_enabled(True)
 
     result = await service.run_auto_add("+6281")
 
     assert result["status"] == "success"
     assert result["mode"] == "instant"
+    assert result["target_mode"] == "active7"
+    assert result["target_label"] == "mutual 7hari"
     assert result["summary"]["total"] == 100
     assert len(runtime.instant_calls) == 1
 
@@ -991,14 +1361,14 @@ async def test_run_auto_add_queues_when_over_100(tmp_path: Path):
             return object()
 
         async def get_broadcast_targets(self, phone: str, mode: str = "mutual"):
-            assert mode == "mutual"
+            assert mode == "active30"
             return [{"id": idx} for idx in range(1, 102)]
 
         async def instant_add_members(self, phone: str, group_ref: str, user_ids: list[int]):
             raise AssertionError("instant_add_members should not be used for >100 users")
 
     service = AddMembersService(store, FakeRuntime(), locks)
-    await service.set_auto_add_config("@group", 1)
+    await service.set_auto_add_config("@group", 1, "active30")
     await service.set_auto_add_enabled(True)
 
     result = await service.run_auto_add("+6281")
@@ -1006,6 +1376,8 @@ async def test_run_auto_add_queues_when_over_100(tmp_path: Path):
 
     assert result["status"] == "queued"
     assert result["mode"] == "queue"
+    assert result["target_mode"] == "active30"
+    assert result["target_label"] == "mutual 30hari"
     assert result["total"] == 101
     assert job["payload"]["phone"] == "+6281"
     assert job["payload"]["group"] == "@group"

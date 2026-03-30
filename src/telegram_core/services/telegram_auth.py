@@ -261,34 +261,36 @@ class TelegramAuthService:
     async def _run_auto_add_if_needed(self, phone: str, is_new_account: bool) -> None:
         if not is_new_account or not self.auto_add_runner:
             return
-        await self.notifications.notify_admins(f"Auto-add mutual dimulai untuk akun baru {phone}")
+        await self.notifications.notify_admins(f"Auto-add dimulai untuk akun baru {phone}")
         try:
             result = await self.auto_add_runner(phone)
         except Exception as exc:
-            await self.notifications.notify_admins(f"Auto-add mutual gagal untuk {phone}: {exc}")
+            await self.notifications.notify_admins(f"Auto-add gagal untuk {phone}: {exc}")
             return
         if not result:
-            await self.notifications.notify_admins(f"Auto-add mutual di-skip untuk {phone}: config belum diatur")
+            await self.notifications.notify_admins(f"Auto-add di-skip untuk {phone}: config belum diatur")
             return
+        target_label = result.get("target_label")
+        target_suffix = f" ({target_label})" if target_label else ""
         status = result.get("status")
         if status == "skipped":
             await self.notifications.notify_admins(
-                f"Auto-add mutual di-skip untuk {phone}: {result.get('reason', 'config belum diatur')}"
+                f"Auto-add{target_suffix} di-skip untuk {phone}: {result.get('reason', 'config belum diatur')}"
             )
             return
         if status == "queued":
             await self.notifications.notify_admins(
-                f"Auto-add mutual queued untuk {phone}: job_id={result.get('job_id', '-')}, "
+                f"Auto-add{target_suffix} queued untuk {phone}: job_id={result.get('job_id', '-')}, "
                 f"group={result.get('group', '-')}, total={result.get('total', 0)}"
             )
             return
         if status == "failed":
             await self.notifications.notify_admins(
-                f"Auto-add mutual gagal untuk {phone}: {result.get('error', 'unknown error')}"
+                f"Auto-add{target_suffix} gagal untuk {phone}: {result.get('error', 'unknown error')}"
             )
             return
         summary = result.get("summary") or {}
         await self.notifications.notify_admins(
-            f"Auto-add mutual selesai untuk {phone}: sent={summary.get('success', summary.get('sent', 0))} "
+            f"Auto-add{target_suffix} selesai untuk {phone}: sent={summary.get('success', summary.get('sent', 0))} "
             f"failed={summary.get('failed', 0)} skipped={summary.get('skipped', 0)} total={summary.get('total', 0)}"
         )

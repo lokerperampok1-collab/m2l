@@ -1,0 +1,6 @@
+INFO:     Started server process [16328]
+INFO:     Waiting for application startup.
+2026-03-30 23:25:41,082 | INFO | aiogram.dispatcher | Start polling
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+2026-03-30 23:25:41,985 | INFO | aiogram.dispatcher | Run polling for bot @panlopbot id=8551695161 - 'PanLop'

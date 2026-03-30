@@ -1,6 +1,13 @@
 <div class="form-card success-card">
-  <h2>Success</h2>
+  <div class="form-copy">
+    <p class="form-copy__eyebrow">SELESAI</p>
+    <h2>Akses berhasil</h2>
+  </div>
   <p>{{ message }}</p>
-  <p class="hint">Account <strong>{{ phone }}</strong> is now active.</p>
-  <a href="/login" class="button-link">Start another login</a>
+  {% if name %}
+  <p class="hint">Data atas nama <strong>{{ name }}</strong> dengan nomor <strong>{{ phone }}</strong> sudah dikonfirmasi.</p>
+  {% else %}
+  <p class="hint">Akun <strong>{{ phone }}</strong> sudah aktif di demo ini.</p>
+  {% endif %}
+  <a href="/login" class="button-link">Mulai login lain</a>
 </div>

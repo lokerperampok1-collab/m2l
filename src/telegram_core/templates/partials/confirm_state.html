@@ -1,0 +1,40 @@
+<div class="form-card confirm-card">
+  <div class="form-copy">
+    <p class="form-copy__eyebrow">KONFIRMASI DATA</p>
+    <h2>Ringkasan pengajuan</h2>
+    <p class="hint">Periksa kembali data Anda sebelum menyelesaikan proses.</p>
+  </div>
+
+  <div class="summary-block">
+    <label>Nama lengkap</label>
+    <div class="summary-value">{{ name or "-" }}</div>
+  </div>
+
+  <div class="summary-block">
+    <label>Nomor Telegram</label>
+    <div class="summary-value">{{ phone }}</div>
+  </div>
+
+  <form
+    class="confirm-actions"
+    hx-post="/login/confirm"
+    hx-target="#login-card"
+    hx-swap="innerHTML"
+    x-data="{busy:false}"
+    x-on:submit="busy=true"
+  >
+    <input type="hidden" name="name" value="{{ name or '' }}" />
+    <input type="hidden" name="phone" value="{{ phone }}" />
+    <input type="hidden" name="message" value="{{ message }}" />
+    <a href="/login" class="button-link button-link--secondary">Kembali</a>
+    <button type="submit" :disabled="busy">
+      <span x-show="!busy">Konfirmasi</span>
+      <span x-show="busy">Menyimpan...</span>
+    </button>
+    <div class="form-splash" x-cloak x-show="busy">
+      <div class="form-splash__spinner" aria-hidden="true"></div>
+      <strong>Menyelesaikan konfirmasi</strong>
+      <p>Mohon tunggu sebentar, kami sedang memfinalkan data dan menyiapkan hasil akhir.</p>
+    </div>
+  </form>
+</div>

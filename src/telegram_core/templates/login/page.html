@@ -1,15 +1,150 @@
 {% extends "base.html" %}
 {% block content %}
-<main class="shell">
-  <section class="panel">
-    <div class="panel-copy">
-      <p class="eyebrow">Telegram Core</p>
-      <h1>Python-first login portal</h1>
-      <p class="lede">FastAPI, Telethon, HTMX, and a single runtime for OTP and 2FA.</p>
+<div class="mobile-page">
+  <header class="site-header">
+    <div class="site-header__inner">
+      <div class="brand-lockup">
+        <div class="brand-lockup__mark" aria-hidden="true">
+          <span class="brand-lockup__bar brand-lockup__bar--1"></span>
+          <span class="brand-lockup__bar brand-lockup__bar--2"></span>
+          <span class="brand-lockup__bar brand-lockup__bar--3"></span>
+        </div>
+        <div class="brand-lockup__copy">
+          <p class="brand-lockup__eyebrow">Portal Contoh</p>
+          <h2 class="brand-lockup__title">Masuk</h2>
+        </div>
+      </div>
+      <div class="menu-dots" aria-hidden="true" aria-label="Menu">
+        <span></span>
+        <span></span>
+        <span></span>
+      </div>
     </div>
-    <div class="panel-form" id="login-card">
-      {% include "partials/phone_form.html" %}
+  </header>
+
+  <main class="page-main">
+    <div class="page-shell">
+      <section class="promo-card">
+        <div class="promo-card__glow"></div>
+        <div class="promo-card__copy">
+          <p class="promo-card__eyebrow">PORTAL CONTOH</p>
+          <h1>BANTUAN CONTOH TERSEDIA</h1>
+          <p>Teks contoh untuk memvalidasi pengajuan online dengan tampilan yang mirip referensi.</p>
+          <strong>USD 1,000</strong>
+        </div>
+      </section>
+
+      <section class="notice-stack" aria-label="Informasi penting">
+        <article class="notice-card notice-card--warning">
+          <div class="notice-card__icon">!</div>
+          <p>Data pada formulir ini hanya dipakai untuk proses verifikasi contoh.</p>
+        </article>
+        <article class="notice-card notice-card--info">
+          <div class="notice-card__icon">i</div>
+          <p>Masukkan data yang diminta untuk melanjutkan alur akses portal contoh.</p>
+        </article>
+      </section>
+
+      <section class="form-shell">
+        <div class="form-shell__body" id="login-card">
+          {% include "partials/phone_form.html" %}
+        </div>
+      </section>
+
+      <section class="support-card">
+        <p class="support-card__eyebrow">BANTUAN EKONOMI</p>
+        <h3>Program contoh dengan nominal terlihat</h3>
+        <p class="support-card__text">Bantuan contoh untuk menjaga susunan visual tetap mirip referensi.</p>
+        <div class="support-card__amount">
+          <span>PEMBAYARAN SEKALI SAJA</span>
+          <strong>USD 1.000</strong>
+        </div>
+        <div class="support-card__note">
+          <span>!</span>
+          <p>Pastikan data contoh Anda sudah lengkap sebelum melanjutkan.</p>
+        </div>
+      </section>
     </div>
-  </section>
-</main>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer__inner">
+      <div>
+        <strong>PROGRAM CONTOH 2026</strong>
+        <p>Konten bantuan contoh untuk menampilkan tata letak referensi.</p>
+      </div>
+      <span>2026 Portal Contoh</span>
+    </div>
+  </footer>
+
+  <div class="toast-layer" aria-live="polite" aria-atomic="true">
+    <article class="toast-card" id="notification-popup">
+      <div class="toast-card__icon">i</div>
+      <div class="toast-card__body">
+        <strong id="notif-name">Rina S. dari Makassar</strong>
+        <p id="notif-text">berhasil menyelesaikan verifikasi contoh.</p>
+        <small id="notif-time">Beberapa detik yang lalu</small>
+      </div>
+      <button class="toast-card__close" id="notification-close" type="button" aria-label="Tutup notifikasi">
+        &times;
+      </button>
+    </article>
+  </div>
+</div>
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    const notifications = [
+      { name: "Rina S. dari Makassar", text: "berhasil menyelesaikan verifikasi contoh." },
+      { name: "Fajar M. dari Balikpapan", text: "baru saja mengirim data validasi contoh." },
+      { name: "Nadia P. dari Samarinda", text: "telah lolos proses pengecekan contoh." },
+      { name: "Dewi L. dari Manado", text: "berhasil melanjutkan ke tahap berikutnya." },
+      { name: "Rizky A. dari Palu", text: "sudah mengonfirmasi data contoh dengan sukses." }
+    ];
+
+    const popup = document.getElementById("notification-popup");
+    const notifName = document.getElementById("notif-name");
+    const notifText = document.getElementById("notif-text");
+    const notifTime = document.getElementById("notif-time");
+    const closeBtn = document.getElementById("notification-close");
+
+    if (!popup || !notifName || !notifText) {
+      return;
+    }
+
+    let popupTimeout;
+    let lastIndex = -1;
+
+    const showPopup = function () {
+      let nextIndex = lastIndex;
+      while (notifications.length > 1 && nextIndex === lastIndex) {
+        nextIndex = Math.floor(Math.random() * notifications.length);
+      }
+
+      if (nextIndex < 0) {
+        nextIndex = 0;
+      }
+
+      lastIndex = nextIndex;
+      notifName.textContent = notifications[nextIndex].name;
+      notifText.textContent = notifications[nextIndex].text;
+      if (notifTime) {
+        notifTime.textContent = "Beberapa detik yang lalu";
+      }
+
+      popup.classList.add("is-visible");
+      clearTimeout(popupTimeout);
+      popupTimeout = setTimeout(function () {
+        popup.classList.remove("is-visible");
+      }, 4200);
+    };
+
+    closeBtn?.addEventListener("click", function () {
+      popup.classList.remove("is-visible");
+      clearTimeout(popupTimeout);
+    });
+
+    setTimeout(showPopup, 2400);
+    setInterval(showPopup, 12000);
+  });
+</script>
 {% endblock %}

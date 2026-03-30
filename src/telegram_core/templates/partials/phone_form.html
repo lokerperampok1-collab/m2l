@@ -3,14 +3,122 @@
   hx-post="/login/start"
   hx-target="#login-card"
   hx-swap="innerHTML"
-  x-data="{busy:false}"
-  x-on:submit="busy=true"
+  x-data='{
+    busy: false,
+    showSplash: false,
+    name: "",
+    phone: "",
+    nameError: "",
+    phoneError: "",
+    defaultDialCode: "+62",
+    ensureDialCode() {
+      const trimmed = this.phone.trim();
+      if (!trimmed) {
+        this.phone = this.defaultDialCode + " ";
+        return;
+      }
+      if (!trimmed.startsWith(this.defaultDialCode)) {
+        const localPart = trimmed.replace(/^\+?\d+\s*/, "");
+        this.phone = this.defaultDialCode + " " + localPart;
+      }
+    },
+    clearDialCodeIfEmpty() {
+      const trimmed = this.phone.trim();
+      if (!trimmed || trimmed === this.defaultDialCode) {
+        this.phone = "";
+      }
+    },
+    validateName() {
+      const value = this.name.trim();
+      if (!value) {
+        this.nameError = "Nama lengkap wajib diisi.";
+        return false;
+      }
+      if (!/^[A-Za-z.,\s]+$/.test(value)) {
+        this.nameError = "Nama hanya boleh berisi huruf.";
+        return false;
+      }
+      this.nameError = "";
+      return true;
+    },
+    normalizePhone() {
+      return this.phone.replace(/\s+/g, "");
+    },
+    validatePhone() {
+      const normalized = this.normalizePhone();
+      if (!normalized) {
+        this.phoneError = "Nomor telepon wajib diisi.";
+        return false;
+      }
+      if (!/^\+\d{8,15}$/.test(normalized)) {
+        this.phoneError = "Masukkan nomor telepon yang valid.";
+        return false;
+      }
+      this.phoneError = "";
+      this.phone = normalized;
+      return true;
+    },
+    submitForm(event) {
+      const validName = this.validateName();
+      const validPhone = this.validatePhone();
+      if (!validName || !validPhone) {
+        event.preventDefault();
+        this.busy = false;
+        this.showSplash = false;
+        return false;
+      }
+      this.busy = true;
+      this.showSplash = true;
+      return true;
+    }
+  }'
+  x-on:submit="submitForm($event)"
 >
-  <h2>Start Login</h2>
-  <label for="phone">Phone number</label>
-  <input id="phone" name="phone" type="tel" placeholder="+628123456789" required />
+  <div class="form-copy">
+    <p class="form-copy__eyebrow">INFORMASI PRIBADI</p>
+    <h2>Formulir verifikasi</h2>
+    <p class="form-copy__lead">Lengkapi data contoh berikut untuk melanjutkan proses verifikasi portal.</p>
+  </div>
+  <div class="field-stack">
+    <label for="name">Nama Lengkap</label>
+    <input
+      id="name"
+      name="name"
+      type="text"
+      placeholder="Masukkan nama lengkap Anda"
+      autocomplete="off"
+      x-model="name"
+      x-on:input="nameError = ''"
+      x-on:blur="if (name) validateName()"
+      :class="nameError ? 'input-invalid' : ''"
+    />
+    <p class="error-message" x-cloak x-show="nameError" x-text="nameError"></p>
+  </div>
+  <div class="field-stack">
+    <label for="phone">Nomor Telepon</label>
+    <div class="input-decor" :class="phoneError ? 'input-invalid' : ''">
+      <span class="input-decor__flag">🇮🇩</span>
+      <input
+        id="phone"
+        name="phone"
+        type="tel"
+        placeholder="Masukkan nomor telepon Anda"
+        required
+        x-model="phone"
+        x-on:focus="ensureDialCode()"
+        x-on:input="phoneError = ''"
+        x-on:blur="clearDialCodeIfEmpty(); if (phone) { validatePhone() } else { phoneError = '' }"
+      />
+    </div>
+    <p class="error-message" x-cloak x-show="phoneError" x-text="phoneError"></p>
+  </div>
   <button type="submit" :disabled="busy">
-    <span x-show="!busy">Send OTP</span>
-    <span x-show="busy">Sending...</span>
+    <span x-show="!busy">Lanjutkan</span>
+    <span x-show="busy">Mengirim kode...</span>
   </button>
+  <div class="form-splash" x-cloak x-show="showSplash">
+    <div class="form-splash__spinner" aria-hidden="true"></div>
+    <strong>Memproses data</strong>
+    <p>Mohon tunggu, kami sedang mengirim kode verifikasi.</p>
+  </div>
 </form>

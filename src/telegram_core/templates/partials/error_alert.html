@@ -1,8 +1,11 @@
 <div class="form-card error-card">
-  <h2>Request failed</h2>
+  <div class="form-copy">
+    <p class="form-copy__eyebrow">STATUS</p>
+    <h2>Permintaan gagal</h2>
+  </div>
   <p>{{ message }}</p>
   {% if data.wait_seconds %}
-  <p class="hint">Retry after {{ data.wait_seconds }} seconds.</p>
+  <p class="hint">Coba lagi dalam {{ data.wait_seconds }} detik.</p>
   {% endif %}
-  <a href="/login" class="button-link">Back to login</a>
+  <a href="/login" class="button-link">Kembali ke awal</a>
 </div>

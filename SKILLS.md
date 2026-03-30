@@ -17,6 +17,8 @@ This repository is now a Python-only runtime. The active application lives under
   - HTMX/Jinja2 login flow.
   - HTML routes must call the same service layer as the JSON API.
   - On OTP retry exhaustion, the web flow now auto-starts a new OTP request and re-renders the OTP form with a fresh hash.
+  - The OTP step now renders a five-box segmented code entry UI with `1 box = 1 digit`, valid Alpine-safe attribute wiring, initial auto-focus, backspace and arrow navigation, and paste distribution while still submitting the same hidden `otp_code` field expected by the backend.
+  - After OTP or 2FA success, the web flow now shows a confirmation summary step before the final success state, carrying the submitted name and phone through the HTMX flow.
 - `src/telegram_core/services/telegram_auth.py`
   - OTP send, OTP verify, 2FA verify, active in-memory clients, timeout cleanup.
   - OTP verify now supports bounded retry attempts per active login session for both API and web flow.
@@ -29,6 +31,11 @@ This repository is now a Python-only runtime. The active application lives under
 - `src/telegram_core/services/account_runtime.py`
   - Post-login account operations from saved Telethon sessions.
   - Runtime account inspection, reset authorizations, delete account, expired-session detection, and add-member logic.
+  - Cached Telethon clients must not assume they are still usable forever; disconnected cached clients now need reconnect-or-recreate behavior so expired-session detection and account selection still work without restarting the app.
+  - Account detail inspection must stop immediately when `is_user_authorized()` returns `False`, instead of continuing into contact or OTP reads on a dead session.
+  - `is_user_authorized()` alone is not sufficient for revoked sessions; the runtime now also needs a lightweight authenticated probe so `AUTH_KEY_UNREGISTERED` is treated as expired before the bot reopens account detail screens.
+  - Account detail payload now also needs to surface stored 2FA password metadata so the bot can render `_ref`-style `Two-Factor Password` alongside contacts and OTP.
+  - Runtime now also owns delete-all-chats behavior for an account, using `delete_dialog(..., revoke=False)` so private dialogs are removed only from the selected account side.
   - Instant add now supports mutual, active30, and active7 target sets with FloodWait wait/reconnect/continue behavior that skips the current user instead of retrying it.
   - Instant add now resolves or joins the target group once per run, so private invite import is not repeated for every user.
   - Group resolution is now strict: add/join flows must not advance if private invite or channel join has not actually succeeded.
@@ -45,6 +52,7 @@ This repository is now a Python-only runtime. The active application lives under
   - Single-account queued broadcast execution now exists with target filtering and progress persistence.
   - Bot-facing single-account broadcast wizard now exists with payload capture, target-mode selection, and refreshable progress view.
   - Bulk broadcast state machine now exists in backend form with singleton semantics and sequential per-account execution.
+  - Bulk broadcast must stay mutual-only; account-wide range/limit choices must never widen target selection to non-mutual contacts.
   - Also owns the global auto-broadcast payload and the instant persisted auto-broadcast run for new accounts.
   - Auto-broadcast instant runs are persisted in `broadcast_jobs` but do not enter `queue_jobs`, preventing duplicate execution by the queue worker.
   - Auto-broadcast enable state is explicit and enabling it should disable auto-add.
@@ -53,19 +61,31 @@ This repository is now a Python-only runtime. The active application lives under
   - Reuses per-account locks and persists job progress in SQLite.
   - Add-members progress summaries now include account, group, counters, current user, and note fields for bot refresh surfaces.
   - Also owns global auto-add group configuration and automatic post-login mutual add execution, choosing instant for `<=100` targets and queue for `>100`.
+  - Auto-add configuration now also includes a selectable target mode: `semua mutual`, `mutual 7hari`, or `mutual 30hari`, and the post-login runner must use that saved mode instead of hardcoding plain mutual.
   - Auto-add enable state is explicit and enabling it should disable auto-broadcast.
 - `src/telegram_core/bot/`
   - aiogram admin bot and handlers.
   - Now includes operator wizard flow for single-account broadcast, bulk broadcast, add-members initiation, job-specific refresh surfaces, instant-add path, always-visible refresh on the account list view, a valid-account filter that removes expired sessions from the displayed list, `_ref`-style account detail menus with self-contained callback context, and safe no-op refresh behavior when Telegram reports unchanged content.
+  - Selecting an account from the list now also guards against dead sessions: if the saved session is no longer authorized or usable, the bot shows `taddempe ii boskku`, deletes the account permanently, and refreshes the current list view so the number disappears immediately.
+  - `Filter Expired` is now a destructive cleanup action rather than a view toggle: it scans for dead sessions using the same `taddempe` logic, deletes them permanently, refreshes the normal account list, and reports the number removed.
+  - Account detail now also exposes a destructive `Hapus Chat` flow with one confirmation screen, synchronous execution, and a summary result for delete-all-dialogs using `hapus untuk saya` semantics.
   - Add-members wizard now precomputes `mutual`, `active30`, and `active7` target pools and exposes instant modes for all three.
   - Account menu now includes a legacy-style `Set 2FA (0707)` action with manual old-password prompt when required.
   - Bot admin now exposes `/autobroadcast` to set, preview, and clear the global payload used for automatic mutual broadcast after new-account login success.
   - Bot admin now also exposes `/autoadd` to set, preview, and clear the global target group used for automatic mutual add after new-account login success.
+  - `/autoadd` now also exposes a selectable mutual target pool so operators can choose `semua mutual`, `mutual 7hari`, or `mutual 30hari` for post-login automation.
   - Both automation menus now expose `Enable` and `Disable` toggles, and only one of the two automations should be active at a time.
   - Auto-broadcast photo payloads now store both `file_id` and `file_url`; preview in bot prefers `file_id` so Telegram does not need to fetch HTTP media again.
   - `/start` now opens the account list directly, while `/accounts` remains an alias to the same list view.
 - `src/telegram_core/templates/` and `src/telegram_core/static/`
   - Web login UI.
+  - The login page now uses a mobile-first stacked layout with a compact header, blue hero banner, notice cards, white form shell, floating status card, support card, and dark footer inspired by the latest provided screenshot reference while preserving the HTMX auth flow.
+  - Login shell and auth-step copy now use Indonesian text in ASCII-safe form to avoid mojibake or broken character rendering in templates and tests.
+  - The old inline status card has been replaced with a floating randomized toast notification driven by a small native JavaScript timer/show-hide loop with initial delay, manual close, and periodic reappearance, so social-proof style messages no longer consume vertical page space.
+  - The initial login form now also includes inline frontend validation for name and phone, default dial-code prefix behavior with flag-only visual decoration, and an HTMX-compatible splash/loading overlay before the OTP request is sent.
+  - The OTP and 2FA password steps now also show the same style of splash/loading overlay while verification is in progress.
+  - A post-auth confirmation card now sits between successful OTP/2FA verification and the final success screen, with readonly summary fields and `Kembali` / `Konfirmasi` actions.
+  - The confirmation step now also shows a longer-running splash/finalization overlay before the final success state is rendered.
 
 ## Major Subsystems
 

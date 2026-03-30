@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from telegram_core.services.add_members import AddMembersService
 from telegram_core.services.admin_state import AdminStateStore
-from telegram_core.services.account_runtime import AccountRuntimeService
+from telegram_core.services.account_runtime import AccountRuntimeService, ExpiredAccountError
 from telegram_core.services.account_store import AccountStore
 from telegram_core.services.broadcasts import BroadcastService
 
@@ -61,10 +61,7 @@ def build_accounts_keyboard(accounts: list[dict], page: int, view: str = "all") 
     rows.append(
         [
             InlineKeyboardButton(text="Refresh", callback_data=f"accounts:{page}:{view}"),
-            InlineKeyboardButton(
-                text="Show All" if view == "filtered" else "Filter Expired",
-                callback_data=f"accounts_filter:{page}:{'all' if view == 'filtered' else 'filtered'}",
-            ),
+            InlineKeyboardButton(text="Filter Expired", callback_data=f"accounts_filter:{page}"),
             InlineKeyboardButton(text="Bulk Broadcast", callback_data=f"menu_bulk_broadcast:{page}"),
         ]
     )
@@ -98,6 +95,7 @@ def build_account_actions(phone: str) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="📣 Broadcast", callback_data=f"menu_broadcast:{phone}")],
             [InlineKeyboardButton(text="👥 Sedot Kontak", callback_data=f"menu_add_group:{phone}")],
             [InlineKeyboardButton(text="🗑 Hapus Sesi Lain", callback_data=f"menu_logout_others:{phone}")],
+            [InlineKeyboardButton(text="🧹 Hapus Chat", callback_data=f"menu_delete_chats:{phone}")],
             [InlineKeyboardButton(text="🔐 Set 2FA (0707)", callback_data=f"menu_set2fa:{phone}")],
             [InlineKeyboardButton(text="⬅️ Kembali", callback_data=f"menu_back:{phone}")],
         ]
@@ -193,6 +191,23 @@ def jobs_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def delete_chats_confirm_keyboard(phone: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Konfirmasi", callback_data=f"menu_delete_chats_confirm:{phone}")],
+            [InlineKeyboardButton(text="Batal", callback_data=f"menu_delete_chats_cancel:{phone}")],
+        ]
+    )
+
+
+def delete_chats_result_keyboard(phone: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Kembali ke Akun", callback_data=f"menu_delete_chats_back:{phone}")],
+        ]
+    )
+
+
 def auto_broadcast_keyboard(has_payload: bool, enabled: bool) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton(text="Set Teks", callback_data="ab:set_text")],
@@ -206,9 +221,12 @@ def auto_broadcast_keyboard(has_payload: bool, enabled: bool) -> InlineKeyboardM
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def auto_add_keyboard(has_config: bool, enabled: bool) -> InlineKeyboardMarkup:
+def auto_add_keyboard(config: dict | None, enabled: bool) -> InlineKeyboardMarkup:
+    has_config = bool(config)
+    target_mode = AddMembersService.normalize_auto_add_mode((config or {}).get("target_mode"))
     rows = [
         [InlineKeyboardButton(text="Set Group", callback_data="aa:set_group")],
+        [InlineKeyboardButton(text=f"Pilih Target ({AddMembersService.describe_auto_add_mode(target_mode)})", callback_data="aa:choose_mode")],
         [InlineKeyboardButton(text="Preview", callback_data="aa:preview")],
     ]
     if has_config:
@@ -216,6 +234,22 @@ def auto_add_keyboard(has_config: bool, enabled: bool) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(text="Clear", callback_data="aa:clear")])
     rows.append([InlineKeyboardButton(text="Back", callback_data="aa:close")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def auto_add_target_keyboard(selected_mode: str) -> InlineKeyboardMarkup:
+    selected_mode = AddMembersService.normalize_auto_add_mode(selected_mode)
+
+    def _label(mode: str, text: str) -> str:
+        return f"• {text}" if selected_mode == mode else text
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=_label("mutual", "Semua Mutual"), callback_data="aa:mode:mutual")],
+            [InlineKeyboardButton(text=_label("active7", "Mutual 7Hari"), callback_data="aa:mode:active7")],
+            [InlineKeyboardButton(text=_label("active30", "Mutual 30Hari"), callback_data="aa:mode:active30")],
+            [InlineKeyboardButton(text="Back", callback_data="aa:preview")],
+        ]
+    )
 
 
 def render_auto_broadcast_payload(payload: dict | None) -> str:
@@ -247,6 +281,7 @@ def render_auto_add_config(config: dict | None) -> str:
         "Auto Add To Group\n"
         f"Status: {'enabled' if enabled else 'disabled'}\n"
         f"Group: {config.get('group_ref', '-')}\n"
+        f"Target: {AddMembersService.describe_auto_add_mode(config.get('target_mode'))}\n"
         f"Updated by: {config.get('updated_by', '-')}\n"
         f"Updated at: {config.get('updated_at', '-')}"
     )
@@ -256,12 +291,36 @@ def render_account_detail(details: dict) -> str:
     return (
         "📱 <b>Akun aktif</b>\n"
         f"Nomor: <code>{details['phone']}</code>\n"
+        f"Two-Factor Password: <code>{details.get('two_factor_password') or '-'}</code>\n"
         f"Jumlah Kontak: <code>{details['contact_count'] if details['contact_count'] is not None else '-'}</code>\n"
         f"Mutual: <code>{details['mutual_count'] if details['mutual_count'] is not None else '-'}</code>\n"
         f"Non-Mutual: <code>{details['non_mutual_count'] if details['non_mutual_count'] is not None else '-'}</code>\n"
         f"Kode Verifikasi: <code>{details['latest_otp'] or '-'}</code>\n\n"
         "Pilih menu:"
     )
+
+
+def render_delete_chats_confirm(phone: str) -> str:
+    return (
+        "🧹 <b>Konfirmasi Hapus Chat</b>\n"
+        f"Akun: <code>{phone}</code>\n\n"
+        "Semua chat akan dihapus untuk Anda saja.\n"
+        "Ini mencakup private chat, grup, channel, dan chat OTP seperti <code>777000</code>.\n\n"
+        "Lanjutkan?"
+    )
+
+
+def render_delete_chats_result(summary: dict) -> str:
+    lines = [
+        "🧹 <b>Hapus Chat Selesai</b>",
+        f"Akun: <code>{summary.get('phone', '-')}</code>",
+        f"Total dialog: <code>{summary.get('total', 0)}</code>",
+        f"Berhasil dihapus: <code>{summary.get('deleted', 0)}</code>",
+        f"Gagal dihapus: <code>{summary.get('failed', 0)}</code>",
+    ]
+    if summary.get("last_error"):
+        lines.append(f"Error terakhir: <code>{summary['last_error']}</code>")
+    return "\n".join(lines)
 
 
 def render_bulk_progress(job: dict) -> str:
@@ -424,6 +483,36 @@ async def show_accounts_list(
     )
 
 
+async def handle_dead_account(
+    callback: CallbackQuery,
+    phone: str,
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
+    state = admin_state.get(callback.from_user.id)
+    accounts_page = int(state.data.get("accounts_page", 0))
+    accounts_view = str(state.data.get("accounts_view", "all"))
+    await runtime_service.delete_account(phone)
+    accounts = await load_accounts_for_view(runtime_service, accounts_view)
+    if not accounts:
+        page = 0
+        await safe_edit_text(
+            callback.message,
+            "No valid accounts found after filtering." if accounts_view == "filtered" else "No accounts available.",
+            reply_markup=build_accounts_keyboard([], 0, accounts_view),
+        )
+    else:
+        max_page = max(0, ceil(len(accounts) / PAGE_SIZE) - 1)
+        page = min(accounts_page, max_page)
+        await safe_edit_text(
+            callback.message,
+            render_accounts_title(accounts, page, accounts_view),
+            reply_markup=build_accounts_keyboard(accounts, page, accounts_view),
+        )
+    admin_state.set_step(callback.from_user.id, None, accounts_page=page, accounts_view=accounts_view)
+    await callback.answer("taddempe ii boskku", show_alert=True)
+
+
 @router.message(Command("start"))
 async def handle_start(
     message: Message,
@@ -482,7 +571,7 @@ async def handle_auto_add_menu(
     enabled = await add_members.is_auto_add_enabled()
     await message.answer(
         render_auto_add_config(config),
-        reply_markup=auto_add_keyboard(bool(config), enabled),
+        reply_markup=auto_add_keyboard(config, enabled),
     )
 
 
@@ -542,26 +631,30 @@ async def handle_accounts_filter(
     if not is_admin(callback.from_user.id, admin_ids):
         await callback.answer("Unauthorized", show_alert=True)
         return
-    _, page_text, view = callback.data.split(":")
-    page = int(page_text)
-    if view == "expired":
-        view = "filtered"
+    parts = callback.data.split(":")
+    page = int(parts[1])
+    removed = await runtime_service.purge_expired_accounts()
+    view = "all"
     admin_state.set_step(callback.from_user.id, admin_state.get(callback.from_user.id).step, accounts_page=page, accounts_view=view)
     accounts = await load_accounts_for_view(runtime_service, view)
     if not accounts:
         await safe_edit_text(
             callback.message,
-            "No valid accounts found after filtering." if view == "filtered" else "No accounts available.",
+            "No accounts available.",
             reply_markup=build_accounts_keyboard([], 0, view),
         )
-        await callback.answer("Filtered")
+        admin_state.set_step(callback.from_user.id, None, accounts_page=0, accounts_view=view)
+        await callback.answer(f"{removed} akun taddempe bossku")
         return
+    max_page = max(0, ceil(len(accounts) / PAGE_SIZE) - 1)
+    page = min(page, max_page)
     await safe_edit_text(
         callback.message,
         render_accounts_title(accounts, page, view),
         reply_markup=build_accounts_keyboard(accounts, page, view),
     )
-    await callback.answer("Filtered")
+    admin_state.set_step(callback.from_user.id, None, accounts_page=page, accounts_view=view)
+    await callback.answer(f"{removed} akun taddempe bossku")
 
 
 @router.callback_query(F.data.startswith("acct:"))
@@ -576,12 +669,18 @@ async def handle_account_detail(
         return
     phone = callback.data.split(":", 1)[1]
     state = admin_state.get(callback.from_user.id)
+    accounts_page = int(state.data.get("accounts_page", 0))
+    accounts_view = str(state.data.get("accounts_view", "all"))
+    account = next((item for item in await runtime_service.list_accounts() if item["phone"] == phone), None)
+    if not account or await runtime_service.is_account_expired(account):
+        await handle_dead_account(callback, phone, runtime_service, admin_state)
+        return
     admin_state.set_step(
         callback.from_user.id,
         "ACCOUNT_MENU",
         account_phone=phone,
-        accounts_page=state.data.get("accounts_page", 0),
-        accounts_view=state.data.get("accounts_view", "all"),
+        accounts_page=accounts_page,
+        accounts_view=accounts_view,
     )
     details = await runtime_service.get_account_details(phone)
     await callback.message.edit_text(render_account_detail(details), reply_markup=build_account_actions(phone), parse_mode="HTML")
@@ -898,6 +997,103 @@ async def handle_menu_logout_others(
         await callback.answer(f"Gagal: {exc}", show_alert=True)
 
 
+@router.callback_query(F.data.startswith("menu_delete_chats:"))
+async def handle_menu_delete_chats(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(callback.from_user.id, admin_ids):
+        await callback.answer("Unauthorized", show_alert=True)
+        return
+    phone = callback.data.split(":", 1)[1]
+    account = next((item for item in await runtime_service.list_accounts() if item["phone"] == phone), None)
+    if not account or await runtime_service.is_account_expired(account):
+        await handle_dead_account(callback, phone, runtime_service, admin_state)
+        return
+    state = admin_state.get(callback.from_user.id)
+    admin_state.set_step(
+        callback.from_user.id,
+        "WAIT_DELETE_CHATS_CONFIRM",
+        phone=phone,
+        accounts_page=int(state.data.get("accounts_page", 0)),
+        accounts_view=str(state.data.get("accounts_view", "all")),
+    )
+    await callback.message.edit_text(
+        render_delete_chats_confirm(phone),
+        reply_markup=delete_chats_confirm_keyboard(phone),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("menu_delete_chats_confirm:"))
+async def handle_menu_delete_chats_confirm(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(callback.from_user.id, admin_ids):
+        await callback.answer("Unauthorized", show_alert=True)
+        return
+    phone = callback.data.split(":", 1)[1]
+    account = next((item for item in await runtime_service.list_accounts() if item["phone"] == phone), None)
+    if not account or await runtime_service.is_account_expired(account):
+        await handle_dead_account(callback, phone, runtime_service, admin_state)
+        return
+    await callback.message.edit_text(
+        f"🧹 Menghapus semua chat untuk <code>{phone}</code>...",
+        parse_mode="HTML",
+    )
+    try:
+        summary = await runtime_service.delete_all_chats(phone)
+    except ExpiredAccountError:
+        await handle_dead_account(callback, phone, runtime_service, admin_state)
+        return
+    except Exception as exc:
+        await callback.message.edit_text(
+            render_delete_chats_result({"phone": phone, "total": 0, "deleted": 0, "failed": 1, "last_error": str(exc)}),
+            reply_markup=delete_chats_result_keyboard(phone),
+            parse_mode="HTML",
+        )
+        await callback.answer("Gagal", show_alert=True)
+        return
+    await callback.message.edit_text(
+        render_delete_chats_result(summary),
+        reply_markup=delete_chats_result_keyboard(phone),
+        parse_mode="HTML",
+    )
+    await callback.answer("Selesai")
+
+
+@router.callback_query(F.data.startswith("menu_delete_chats_cancel:"))
+@router.callback_query(F.data.startswith("menu_delete_chats_back:"))
+async def handle_menu_delete_chats_back(
+    callback: CallbackQuery,
+    admin_ids: set[int],
+    runtime_service: AccountRuntimeService,
+    admin_state: AdminStateStore,
+) -> None:
+    if not is_admin(callback.from_user.id, admin_ids):
+        await callback.answer("Unauthorized", show_alert=True)
+        return
+    phone = callback.data.split(":", 1)[1]
+    account = next((item for item in await runtime_service.list_accounts() if item["phone"] == phone), None)
+    if not account or await runtime_service.is_account_expired(account):
+        await handle_dead_account(callback, phone, runtime_service, admin_state)
+        return
+    details = await runtime_service.get_account_details(phone)
+    admin_state.set_step(callback.from_user.id, "ACCOUNT_MENU", account_phone=phone)
+    await callback.message.edit_text(
+        render_account_detail(details),
+        reply_markup=build_account_actions(phone),
+        parse_mode="HTML",
+    )
+    await callback.answer("Dibatalkan" if callback.data.startswith("menu_delete_chats_cancel:") else "Kembali")
+
+
 @router.callback_query(F.data.startswith("menu_set2fa:"))
 async def handle_menu_set2fa(
     callback: CallbackQuery,
@@ -1053,16 +1249,38 @@ async def handle_auto_add_callbacks(
         admin_state.set_step(callback.from_user.id, "WAIT_AUTO_ADD_GROUP")
         await safe_edit_text(
             callback.message,
-            "Kirim link atau username grup untuk auto-add mutual.",
+            "Kirim link atau username grup untuk auto-add.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Cancel", callback_data="aa:close")]]),
         )
         await callback.answer()
+        return
+    if action == "choose_mode":
+        await safe_edit_text(
+            callback.message,
+            "Pilih target kontak mutual untuk auto-add:",
+            reply_markup=auto_add_target_keyboard((config or {}).get("target_mode", "mutual")),
+        )
+        await callback.answer()
+        return
+    if action.startswith("mode:"):
+        if not config:
+            await callback.answer("Group belum diatur", show_alert=True)
+            return
+        mode = action.split(":", 1)[1]
+        config = await add_members.set_auto_add_target_mode(mode, callback.from_user.id)
+        enabled = await add_members.is_auto_add_enabled()
+        await safe_edit_text(
+            callback.message,
+            render_auto_add_config(config),
+            reply_markup=auto_add_keyboard(config, enabled),
+        )
+        await callback.answer(f"Target: {AddMembersService.describe_auto_add_mode(mode)}")
         return
     if action == "preview":
         await safe_edit_text(
             callback.message,
             render_auto_add_config(config),
-            reply_markup=auto_add_keyboard(bool(config), enabled),
+            reply_markup=auto_add_keyboard(config, enabled),
         )
         await callback.answer()
         return
@@ -1075,7 +1293,7 @@ async def handle_auto_add_callbacks(
         await safe_edit_text(
             callback.message,
             render_auto_add_config(config),
-            reply_markup=auto_add_keyboard(True, enabled),
+            reply_markup=auto_add_keyboard(config, enabled),
         )
         await callback.answer("Enabled" if enabled else "Disabled")
         return
@@ -1085,7 +1303,7 @@ async def handle_auto_add_callbacks(
         await safe_edit_text(
             callback.message,
             render_auto_add_config(None),
-            reply_markup=auto_add_keyboard(False, False),
+            reply_markup=auto_add_keyboard(None, False),
         )
         await callback.answer("Cleared")
         return
@@ -1094,7 +1312,7 @@ async def handle_auto_add_callbacks(
         await safe_edit_text(
             callback.message,
             render_auto_add_config(config),
-            reply_markup=auto_add_keyboard(bool(config), enabled),
+            reply_markup=auto_add_keyboard(config, enabled),
         )
         await callback.answer("Closed")
 
@@ -1378,7 +1596,7 @@ async def handle_admin_messages(
         enabled = await add_members.is_auto_add_enabled()
         await message.answer(
             render_auto_add_config(config),
-            reply_markup=auto_add_keyboard(True, enabled),
+            reply_markup=auto_add_keyboard(config, enabled),
         )
         return
     if state.step == "WAIT_BROADCAST_MESSAGE":

@@ -225,6 +225,7 @@ class BroadcastService:
             raise RuntimeError("No accounts selected")
         payload.setdefault("limit_per_account", "all")
         payload.setdefault("delay_ms", 1000)
+        payload["target_mode"] = "mutual"
         return await self.store.create_bulk_job(payload)
 
     async def process_bulk_job(self, payload: dict[str, Any]) -> None:

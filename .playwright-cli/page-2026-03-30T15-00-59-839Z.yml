@@ -1,0 +1,48 @@
+- generic [ref=e2]:
+  - banner [ref=e3]:
+    - generic [ref=e5]:
+      - generic [ref=e6]: TC
+      - generic [ref=e7]:
+        - paragraph [ref=e8]: Demo Access Portal
+        - heading "Telegram Core" [level=2] [ref=e9]
+  - main [ref=e14]:
+    - generic [ref=e15]:
+      - generic [ref=e16]:
+        - generic [ref=e17]:
+          - paragraph [ref=e18]: Dummy Campaign
+          - heading "Modern Verification Layout" [level=1] [ref=e19]
+          - paragraph [ref=e20]: This is placeholder content for a login experience inspired by the reference layout. OTP and 2FA flow still use the active FastAPI and Telethon backend.
+        - generic [ref=e21]:
+          - generic [ref=e22]: Secure Portal
+          - generic [ref=e23]: Dummy Text
+      - region "Important information" [ref=e24]:
+        - article [ref=e25]:
+          - heading "Important Notice" [level=3] [ref=e26]
+          - paragraph [ref=e27]: Use placeholder content here for policy, identity, or eligibility messaging.
+        - article [ref=e28]:
+          - heading "Quick Reminder" [level=3] [ref=e29]
+          - paragraph [ref=e30]: Submit the requested details below to continue through the demo verification flow.
+      - generic [ref=e31]:
+        - generic [ref=e34]:
+          - generic [ref=e35]:
+            - paragraph [ref=e36]: Step 1
+            - heading "Personal verification" [level=2] [ref=e37]
+            - paragraph [ref=e38]: Enter a phone number to receive a one-time login code.
+          - generic [ref=e39]: Phone number
+          - textbox "Phone number" [ref=e40]:
+            - /placeholder: "+628123456789"
+          - button "Continue" [ref=e41] [cursor=pointer]:
+            - generic [ref=e42]: Continue
+        - complementary [ref=e43]:
+          - paragraph [ref=e44]: Dummy Program
+          - heading "Example benefit panel" [level=3] [ref=e45]
+          - generic [ref=e46]:
+            - generic [ref=e47]: Preview amount
+            - strong [ref=e48]: $ 1,000
+          - paragraph [ref=e49]: Replace this block later with any marketing, onboarding, trust, or FAQ copy that should sit beside the login flow.
+  - contentinfo [ref=e50]:
+    - generic [ref=e51]:
+      - generic [ref=e52]:
+        - strong [ref=e53]: Telegram Core Demo
+        - paragraph [ref=e54]: Dummy footer copy for layout preview and visual balance.
+      - generic [ref=e55]: 2026 Preview

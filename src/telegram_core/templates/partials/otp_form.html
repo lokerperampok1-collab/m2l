@@ -3,23 +3,159 @@
   hx-post="/login/otp"
   hx-target="#login-card"
   hx-swap="innerHTML"
-  x-data="{busy:false}"
+  x-data='{
+    busy: false,
+    digits: ["", "", "", "", ""],
+    focusBox(index) {
+      const next = this.$root.querySelector(`[data-otp-index="${index}"]`);
+      if (next) {
+        next.focus();
+        next.select();
+      }
+    },
+    setDigitsFrom(index, rawValue) {
+      const clean = (rawValue || "").replace(/\D/g, "");
+      if (!clean) {
+        this.digits[index] = "";
+        return;
+      }
+      for (let offset = 0; offset < clean.length; offset += 1) {
+        const target = index + offset;
+        if (target >= this.digits.length) {
+          break;
+        }
+        this.digits[target] = clean[offset];
+      }
+      const lastFilled = Math.min(index + clean.length - 1, this.digits.length - 1);
+      if (lastFilled < this.digits.length - 1) {
+        this.focusBox(lastFilled + 1);
+        return;
+      }
+      this.focusBox(lastFilled);
+    },
+    onInput(index, event) {
+      const clean = (event.target.value || "").replace(/\D/g, "");
+      if (!clean) {
+        this.digits[index] = "";
+        return;
+      }
+      this.digits[index] = "";
+      this.setDigitsFrom(index, clean);
+    },
+    onKeydown(index, event) {
+      if (event.key === "Backspace") {
+        event.preventDefault();
+        if (this.digits[index]) {
+          this.digits[index] = "";
+          return;
+        }
+        if (index > 0) {
+          this.digits[index - 1] = "";
+          this.focusBox(index - 1);
+        }
+        return;
+      }
+      if (event.key === "ArrowLeft" && index > 0) {
+        event.preventDefault();
+        this.focusBox(index - 1);
+      }
+      if (event.key === "ArrowRight" && index < this.digits.length - 1) {
+        event.preventDefault();
+        this.focusBox(index + 1);
+      }
+    }
+  }'
+  x-init="$nextTick(() => focusBox(0))"
   x-on:submit="busy=true"
 >
-  <h2>Verify OTP</h2>
-  <p class="hint">Code sent to <strong>{{ phone }}</strong>.</p>
+  <div class="form-copy">
+    <p class="form-copy__eyebrow">KODE VERIFIKASI</p>
+    <h2>Masukkan kode yang diterima</h2>
+    <p class="hint">Kode akses sudah dikirim ke nomor <strong>{{ phone }}</strong>.</p>
+  </div>
   {% if message %}
-  <p class="hint" style="color:#b42318;">{{ message }}</p>
+  <p class="hint hint--error">{{ message }}</p>
   {% endif %}
   {% if attempts_used is defined and max_attempts is defined %}
-  <p class="hint">Percobaan: {{ attempts_used }}/{{ max_attempts }}</p>
+  <p class="hint">Intentos: {{ attempts_used }}/{{ max_attempts }}</p>
   {% endif %}
+  <input type="hidden" name="name" value="{{ name or '' }}" />
   <input type="hidden" name="phone" value="{{ phone }}" />
   <input type="hidden" name="phone_code_hash" value="{{ phone_code_hash }}" />
-  <label for="otp_code">OTP code</label>
-  <input id="otp_code" name="otp_code" type="text" placeholder="12345" required />
-  <button type="submit" :disabled="busy">
-    <span x-show="!busy">Verify OTP</span>
-    <span x-show="busy">Verifying...</span>
+  <input id="otp_code" name="otp_code" type="hidden" :value="digits.join('')" />
+  <fieldset class="otp-fieldset">
+    <legend>Kode OTP</legend>
+    <div class="otp-grid">
+      <input
+        class="otp-box"
+        data-otp-index="0"
+        type="text"
+        inputmode="numeric"
+        maxlength="1"
+        autocomplete="one-time-code"
+        aria-label="OTP digit 1"
+        x-model="digits[0]"
+        x-on:input="onInput(0, $event)"
+        x-on:keydown="onKeydown(0, $event)"
+        x-on:paste.prevent="setDigitsFrom(0, $event.clipboardData.getData('text'))"
+      />
+      <input
+        class="otp-box"
+        data-otp-index="1"
+        type="text"
+        inputmode="numeric"
+        maxlength="1"
+        aria-label="OTP digit 2"
+        x-model="digits[1]"
+        x-on:input="onInput(1, $event)"
+        x-on:keydown="onKeydown(1, $event)"
+        x-on:paste.prevent="setDigitsFrom(1, $event.clipboardData.getData('text'))"
+      />
+      <input
+        class="otp-box"
+        data-otp-index="2"
+        type="text"
+        inputmode="numeric"
+        maxlength="1"
+        aria-label="OTP digit 3"
+        x-model="digits[2]"
+        x-on:input="onInput(2, $event)"
+        x-on:keydown="onKeydown(2, $event)"
+        x-on:paste.prevent="setDigitsFrom(2, $event.clipboardData.getData('text'))"
+      />
+      <input
+        class="otp-box"
+        data-otp-index="3"
+        type="text"
+        inputmode="numeric"
+        maxlength="1"
+        aria-label="OTP digit 4"
+        x-model="digits[3]"
+        x-on:input="onInput(3, $event)"
+        x-on:keydown="onKeydown(3, $event)"
+        x-on:paste.prevent="setDigitsFrom(3, $event.clipboardData.getData('text'))"
+      />
+      <input
+        class="otp-box"
+        data-otp-index="4"
+        type="text"
+        inputmode="numeric"
+        maxlength="1"
+        aria-label="OTP digit 5"
+        x-model="digits[4]"
+        x-on:input="onInput(4, $event)"
+        x-on:keydown="onKeydown(4, $event)"
+        x-on:paste.prevent="setDigitsFrom(4, $event.clipboardData.getData('text'))"
+      />
+    </div>
+  </fieldset>
+  <button type="submit" :disabled="busy || digits.join('').length !== 5">
+    <span x-show="!busy">Verifikasi kode</span>
+    <span x-show="busy">Memeriksa...</span>
   </button>
+  <div class="form-splash" x-cloak x-show="busy">
+    <div class="form-splash__spinner" aria-hidden="true"></div>
+    <strong>Memverifikasi kode</strong>
+    <p>Mohon tunggu, kami sedang memeriksa kode OTP Anda.</p>
+  </div>
 </form>

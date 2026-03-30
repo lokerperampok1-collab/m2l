@@ -1,0 +1,58 @@
+- generic [ref=e2]:
+  - banner [ref=e3]:
+    - generic [ref=e10]:
+      - paragraph [ref=e11]: Portal Demo
+      - heading "Acceso" [level=2] [ref=e12]
+  - main [ref=e17]:
+    - generic [ref=e18]:
+      - generic [ref=e21]:
+        - paragraph [ref=e22]: PORTAL DE DEMO
+        - heading "ASISTENCIA DE EJEMPLO DISPONIBLE" [level=1] [ref=e23]
+        - paragraph [ref=e24]: Texto de muestra para validar una solicitud en línea con una composición similar al ejemplo.
+        - strong [ref=e25]: USD 1,000
+      - region "Important information" [ref=e26]:
+        - article [ref=e27]:
+          - generic [ref=e28]: "!"
+          - paragraph [ref=e29]: Los datos proporcionados en este formulario son de ejemplo y solo se usan para una validación de prueba.
+        - article [ref=e30]:
+          - generic [ref=e31]: i
+          - paragraph [ref=e32]: Ingrese los datos solicitados para continuar con el flujo de acceso del portal de demostración.
+      - generic [ref=e35]:
+        - generic [ref=e36]:
+          - paragraph [ref=e37]: INFORMACIÓN PERSONAL
+          - heading "Formulario de ejemplo" [level=2] [ref=e38]
+          - paragraph [ref=e39]: Complete estos campos ficticios para continuar con la validación del portal.
+        - generic [ref=e40]:
+          - generic [ref=e41]: Nombre Completo
+          - textbox "Nombre Completo" [ref=e42]:
+            - /placeholder: Ingrese su nombre completo
+        - generic [ref=e43]:
+          - generic [ref=e44]: Número de Teléfono
+          - generic [ref=e45]:
+            - generic [ref=e46]: 🇪🇨
+            - textbox "Número de Teléfono" [ref=e47]:
+              - /placeholder: Ingrese su número de teléfono
+        - button "Validar datos" [ref=e48] [cursor=pointer]:
+          - generic [ref=e49]: Validar datos
+      - article [ref=e50]:
+        - generic [ref=e51]: i
+        - generic [ref=e52]:
+          - strong [ref=e53]: Usuario de ejemplo
+          - paragraph [ref=e54]: Se ha completado una validación ficticia hace unos segundos.
+        - generic [ref=e55]: ×
+      - generic [ref=e56]:
+        - paragraph [ref=e57]: APOYO ECONÓMICO
+        - heading "Programa de muestra con monto visible" [level=3] [ref=e58]
+        - paragraph [ref=e59]: Ayuda ficticia destinada a mantener la misma jerarquía visual de la referencia.
+        - generic [ref=e60]:
+          - generic [ref=e61]: PAGO ÚNICO AUTORIZADO
+          - strong [ref=e62]: USD 1.000
+        - generic [ref=e63]:
+          - generic [ref=e64]: "!"
+          - paragraph [ref=e65]: Verifique que sus datos de prueba estén completos antes de continuar.
+  - contentinfo [ref=e66]:
+    - generic [ref=e67]:
+      - generic [ref=e68]:
+        - strong [ref=e69]: BONOS DEL MIES 2026
+        - paragraph [ref=e70]: Programa de ayuda 2026 con contenido ficticio para mostrar una maqueta de referencia.
+      - generic [ref=e71]: 2026 Gobierno Demo
